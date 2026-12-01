@@ -8,11 +8,8 @@ on:
       format:
         description: Package format
         type: choice
-        options: [deb, ipa, cyan, trollfools]
+        options: [deb, cyan, trollfools]
         default: deb
-      ipa_url:
-        description: Direct URL to your base IPA (required for the ipa format)
-        type: string
       app_name:
         description: Display name
         type: string
@@ -33,7 +30,6 @@ jobs:
     runs-on: macos-latest
     env:
       THEOS: ${{ github.workspace }}/theos
-      PACKAGE_FORMAT: ${{ inputs.format || 'deb' }}
       INTEGRATIONS: ${{ inputs.integrations }}
     defaults:
       run:
@@ -94,33 +90,22 @@ jobs:
           cp -R "$THEOS/include/YouTubeHeader" "$THEOS/include/YTHeaders"
           bash source/scripts/build-integrations.sh output
 
-      - name: Install IPA and Cyan packaging tools
-        if: ${{ inputs.format == 'ipa' || inputs.format == 'cyan' }}
+      - name: Install Cyan packaging tools
+        if: ${{ inputs.format == 'cyan' }}
         run: |
           pipx install https://github.com/asdfzxcvbn/pyzule-rw/archive/main.zip
           git clone --quiet --depth 1 --filter=tree:0 --sparse https://github.com/BillyCurtis/OpenYouTubeSafariExtension.git safari-extension
           git -C safari-extension sparse-checkout set OpenYoutubeSafariExtension.appex
 
-      - name: Build IPA or Cyan output
-        if: ${{ inputs.format == 'ipa' || inputs.format == 'cyan' }}
+      - name: Build Cyan output
+        if: ${{ inputs.format == 'cyan' }}
         env:
-          IPA_URL: ${{ inputs.ipa_url }}
           APP_NAME: ${{ inputs.app_name }}
           BUNDLE_ID: ${{ inputs.bundle_id }}
         run: |
           shopt -s nullglob
           packages=(output/*.deb safari-extension/OpenYoutubeSafariExtension.appex)
-          if [[ "$PACKAGE_FORMAT" == ipa ]]; then
-            if [[ -z "$IPA_URL" ]]; then
-              echo "::error::Provide the direct URL to your base IPA."
-              exit 1
-            fi
-            curl --fail --location --silent --show-error --output base.ipa -- "$IPA_URL"
-            unzip -tq base.ipa
-            cyan -i base.ipa -o output/YTLite.ipa -uwef "${packages[@]}" -n "$APP_NAME" -b "$BUNDLE_ID"
-          else
-            cgen -uwef "${packages[@]}" -n "$APP_NAME" -b "$BUNDLE_ID" -o output/YTLite.cyan
-          fi
+          cgen -uwef "${packages[@]}" -n "$APP_NAME" -b "$BUNDLE_ID" -o output/YTLite.cyan
 
       - name: Build TrollFools ZIP
         if: ${{ inputs.format == 'trollfools' }}
@@ -138,5 +123,9 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: noctessia-tube-packages
-          path: output/
+          path: |
+            output/*.deb
+            output/YTLite.cyan
+            output/YTLite-TrollFools.zip
+            output/LICENSE*
           if-no-files-found: error

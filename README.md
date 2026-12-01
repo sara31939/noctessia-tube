@@ -13,11 +13,16 @@ GitHub の **Actions → Build Noctessia Tube → Run workflow** で出力形式
 | 形式 | 入力 |
 | --- | --- |
 | `deb` | 追加の入力なし |
-| `ipa` | 手元のベース IPA を取得できる直接 URL |
 | `cyan` | アプリ名と Bundle ID を必要に応じて指定 |
 | `trollfools` | 追加の入力なし |
 
 `integrations` には、必要に応じて `YouPiP`、`YTUHD`、`YouQuality`、`ReturnYouTubeDislikes`、`YTABConfig`、`DontEatMyContent` をカンマ区切りで指定できます。各統合はそれぞれの提供元からビルドします。
+
+GitHub Releases にビルド済みファイルは添付しません。Actions の成果物は拡張部分とライセンス文書です。IPA が必要な場合は、手元のベース IPA とビルド成果物の `ytlite.deb` を使い、ローカルで Cyan を実行します。
+
+```bash
+cyan -i base.ipa -o NoctessiaTube.ipa -uwef ytlite.deb
+```
 
 ## 出典とライセンス
 
