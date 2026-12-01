@@ -1,10 +1,18 @@
 #import "YTLite.h"
+#import <objc/runtime.h>
 
 @interface YTSettingsSectionItemManager (YTLite)
 - (void)updateYTLiteSectionWithEntry:(id)entry;
 @end
 
+@interface YTSettingsGroupData : NSObject
+@property (nonatomic, readonly) NSUInteger type;
+- (instancetype)initWithGroupType:(NSUInteger)type;
+@end
+
 static const NSInteger YTLiteSection = 789;
+static const NSUInteger NoctessiaSettingsGroup = 0x6e747562; // ntub
+static NSString *const NoctessiaSettingsTitle = @"Noctessia Tube";
 
 static NSString *GetCacheSize() {
     NSString *cachePath = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
@@ -24,15 +32,43 @@ static NSString *GetCacheSize() {
 }
 
 // Settings
+%group NoctessiaLegacySettings
 %hook YTAppSettingsPresentationData
 + (NSArray *)settingsCategoryOrder {
     NSArray *order = %orig;
+    if (!order || [order containsObject:@(YTLiteSection)]) return order;
+
     NSMutableArray *mutableOrder = [order mutableCopy];
     NSUInteger insertIndex = [order indexOfObject:@(1)];
-    if (insertIndex != NSNotFound)
-        [mutableOrder insertObject:@(YTLiteSection) atIndex:insertIndex + 1];
+    [mutableOrder insertObject:@(YTLiteSection) atIndex:insertIndex == NSNotFound ? order.count : insertIndex + 1];
     return mutableOrder;
 }
+%end
+%end
+
+%group NoctessiaGroupedSettings
+%hook YTAppSettingsGroupPresentationData
++ (NSArray<YTSettingsGroupData *> *)orderedGroups {
+    NSArray<YTSettingsGroupData *> *groups = %orig;
+    if (!groups) return groups;
+    for (YTSettingsGroupData *group in groups) {
+        if ([group respondsToSelector:@selector(type)] && group.type == NoctessiaSettingsGroup) return groups;
+    }
+
+    YTSettingsGroupData *group = [[%c(YTSettingsGroupData) alloc] initWithGroupType:NoctessiaSettingsGroup];
+    return group ? [groups arrayByAddingObject:group] : groups;
+}
+%end
+
+%hook YTSettingsGroupData
+- (NSString *)titleForSettingGroupType:(NSUInteger)type {
+    return type == NoctessiaSettingsGroup ? NoctessiaSettingsTitle : %orig;
+}
+
+- (NSArray<NSNumber *> *)orderedCategoriesForGroupType:(NSUInteger)type {
+    return type == NoctessiaSettingsGroup ? @[@(YTLiteSection)] : %orig;
+}
+%end
 %end
 
 %hook YTSettingsSectionController
@@ -47,14 +83,21 @@ static NSString *GetCacheSize() {
 
     if (![self.accessibilityIdentifier isEqualToString:@"YTLiteSectionItem"]) return;
 
-    YTTouchFeedbackController *feedback = [self valueForKey:@"_touchFeedbackController"];
-    ABCSwitch *abcSwitch = [self valueForKey:@"_switch"];
     UIColor *tintColor = [UIColor colorWithRed:0.75 green:0.50 blue:0.90 alpha:1.0];
-    feedback.feedbackColor = tintColor;
-    abcSwitch.onTintColor = tintColor;
+    Class cellClass = object_getClass(self);
+    if (![cellClass accessInstanceVariablesDirectly]) return;
+    if (class_getInstanceVariable(cellClass, "_touchFeedbackController")) {
+        YTTouchFeedbackController *feedback = [self valueForKey:@"_touchFeedbackController"];
+        if ([feedback respondsToSelector:@selector(setFeedbackColor:)]) feedback.feedbackColor = tintColor;
+    }
+    if (class_getInstanceVariable(cellClass, "_switch")) {
+        ABCSwitch *abcSwitch = [self valueForKey:@"_switch"];
+        if ([abcSwitch respondsToSelector:@selector(setOnTintColor:)]) abcSwitch.onTintColor = tintColor;
+    }
 }
 %end
 
+%group NoctessiaSettingsItems
 %hook YTSettingsSectionItemManager
 %new
 - (YTSettingsSectionItem *)switchWithTitle:(NSString *)title key:(NSString *)key {
@@ -112,7 +155,14 @@ static NSString *GetCacheSize() {
 - (void)updateYTLiteSectionWithEntry:(id)entry {
     NSMutableArray *sectionItems = [NSMutableArray array];
     Class YTSettingsSectionItemClass = %c(YTSettingsSectionItem);
-    YTSettingsViewController *settingsViewController = [self valueForKey:@"_settingsViewControllerDelegate"];
+    if (!YTSettingsSectionItemClass) return;
+    YTSettingsViewController *settingsViewController;
+    @try {
+        settingsViewController = [self valueForKey:@"_settingsViewControllerDelegate"];
+    } @catch (__unused NSException *exception) {
+        return;
+    }
+    if (!settingsViewController) return;
 
     YTSettingsSectionItem *space = [%c(YTSettingsSectionItem) itemWithTitle:nil accessibilityIdentifier:@"YTLiteSectionItem" detailTextBlock:nil selectBlock:nil];
 
@@ -579,9 +629,13 @@ static NSString *GetCacheSize() {
 
     [sectionItems addObject:version];
 
-    BOOL isNew = [settingsViewController respondsToSelector:@selector(setSectionItems:forCategory:title:icon:titleDescription:headerHidden:)];
-    isNew ? [settingsViewController setSectionItems:sectionItems forCategory:YTLiteSection title:@"YTLite" icon:nil titleDescription:nil headerHidden:NO]
-          : [settingsViewController setSectionItems:sectionItems forCategory:YTLiteSection title:@"YTLite" titleDescription:nil headerHidden:NO];
+    if ([settingsViewController respondsToSelector:@selector(setSectionItems:forCategory:title:icon:titleDescription:headerHidden:)]) {
+        YTIIcon *icon = [%c(YTIIcon) new];
+        if ([icon respondsToSelector:@selector(setIconType:)]) icon.iconType = 44; // Settings gear
+        [settingsViewController setSectionItems:sectionItems forCategory:YTLiteSection title:NoctessiaSettingsTitle icon:icon titleDescription:nil headerHidden:NO];
+    } else if ([settingsViewController respondsToSelector:@selector(setSectionItems:forCategory:title:titleDescription:headerHidden:)]) {
+        [settingsViewController setSectionItems:sectionItems forCategory:YTLiteSection title:NoctessiaSettingsTitle titleDescription:nil headerHidden:NO];
+    }
 
 }
 
@@ -593,3 +647,40 @@ static NSString *GetCacheSize() {
 }
 
 %end
+%end
+
+static void installSettingsHooks(void) {
+    static BOOL legacyInstalled, groupedInstalled, itemsInstalled;
+    Class legacy = objc_lookUpClass("YTAppSettingsPresentationData");
+    if (!legacyInstalled && [legacy respondsToSelector:@selector(settingsCategoryOrder)]) {
+        %init(NoctessiaLegacySettings);
+        legacyInstalled = YES;
+    }
+
+    Class presentation = objc_lookUpClass("YTAppSettingsGroupPresentationData");
+    Class group = objc_lookUpClass("YTSettingsGroupData");
+    if (!groupedInstalled && [presentation respondsToSelector:@selector(orderedGroups)] &&
+        [group instancesRespondToSelector:@selector(initWithGroupType:)] &&
+        [group instancesRespondToSelector:@selector(titleForSettingGroupType:)] &&
+        [group instancesRespondToSelector:@selector(orderedCategoriesForGroupType:)]) {
+        %init(NoctessiaGroupedSettings);
+        groupedInstalled = YES;
+    }
+
+    Class itemManager = objc_lookUpClass("YTSettingsSectionItemManager");
+    if (!itemsInstalled && [itemManager instancesRespondToSelector:@selector(updateSectionForCategory:withEntry:)]) {
+        %init(NoctessiaSettingsItems);
+        itemsInstalled = YES;
+    }
+}
+
+%ctor {
+    %init;
+    installSettingsHooks();
+    // Some builds load their settings classes after this tweak's constructor runs.
+    [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
+                                                     object:nil queue:NSOperationQueue.mainQueue
+                                                 usingBlock:^(__unused NSNotification *notification) {
+        installSettingsHooks();
+    }];
+}

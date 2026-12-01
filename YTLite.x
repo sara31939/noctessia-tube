@@ -4,6 +4,16 @@ static UIImage *YTImageNamed(NSString *imageName) {
     return [UIImage imageNamed:imageName inBundle:[NSBundle mainBundle] compatibleWithTraitCollection:nil];
 }
 
+static BOOL useLegacyAdFiltering(void) {
+    static BOOL legacy;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+        legacy = version.length && [version compare:@"21.0" options:NSNumericSearch] == NSOrderedAscending;
+    });
+    return legacy && ytlBool(@"noAds");
+}
+
 // YouTube-X (https://github.com/PoomSmart/YouTube-X/)
 // Background Playback
 %hook YTIPlayabilityStatus
@@ -16,25 +26,25 @@ static UIImage *YTImageNamed(NSString *imageName) {
 
 // Disable Ads
 %hook YTIPlayerResponse
-- (BOOL)isMonetized { return ytlBool(@"noAds") ? NO : YES; }
+- (BOOL)isMonetized { return ytlBool(@"noAds") ? NO : %orig; }
 %end
 
 %hook YTDataUtils
-+ (id)spamSignalsDictionary { return ytlBool(@"noAds") ? nil : %orig; }
-+ (id)spamSignalsDictionaryWithoutIDFA { return ytlBool(@"noAds") ? nil : %orig; }
++ (id)spamSignalsDictionary { return useLegacyAdFiltering() ? nil : %orig; }
++ (id)spamSignalsDictionaryWithoutIDFA { return useLegacyAdFiltering() ? nil : %orig; }
 %end
 
 %hook YTAdsInnerTubeContextDecorator
-- (void)decorateContext:(id)context { if (!ytlBool(@"noAds")) %orig; }
+- (void)decorateContext:(id)context { if (!useLegacyAdFiltering()) %orig; }
 %end
 
 %hook YTAccountScopedAdsInnerTubeContextDecorator
-- (void)decorateContext:(id)context { if (!ytlBool(@"noAds")) %orig; }
+- (void)decorateContext:(id)context { if (!useLegacyAdFiltering()) %orig; }
 %end
 
 %hook YTIElementRenderer
 - (NSData *)elementData {
-    if (self.hasCompatibilityOptions && self.compatibilityOptions.hasAdLoggingData && ytlBool(@"noAds")) return nil;
+    if (useLegacyAdFiltering() && self.hasCompatibilityOptions && self.compatibilityOptions.hasAdLoggingData) return nil;
 
     NSString *description = [self description];
 
@@ -56,14 +66,21 @@ static UIImage *YTImageNamed(NSString *imageName) {
 
 %hook YTSectionListViewController
 - (void)loadWithModel:(YTISectionListRenderer *)model {
-    if (ytlBool(@"noAds")) {
+    if (ytlBool(@"noAds") && [model respondsToSelector:@selector(contentsArray)]) {
         NSMutableArray <YTISectionListSupportedRenderers *> *contentsArray = model.contentsArray;
         NSIndexSet *removeIndexes = [contentsArray indexesOfObjectsPassingTest:^BOOL(YTISectionListSupportedRenderers *renderers, NSUInteger idx, BOOL *stop) {
             YTIItemSectionRenderer *sectionRenderer = renderers.itemSectionRenderer;
-            YTIItemSectionSupportedRenderers *firstObject = [sectionRenderer.contentsArray firstObject];
-            return firstObject.hasPromotedVideoRenderer || firstObject.hasCompactPromotedVideoRenderer || firstObject.hasPromotedVideoInlineMutedRenderer;
+            NSArray<YTIItemSectionSupportedRenderers *> *items = sectionRenderer.contentsArray;
+            if (!items.count) return NO;
+            for (YTIItemSectionSupportedRenderers *item in items) {
+                if (!item.hasPromotedVideoRenderer && !item.hasCompactPromotedVideoRenderer &&
+                    !item.hasPromotedVideoInlineMutedRenderer) return NO;
+            }
+            return YES;
         }];
-        [contentsArray removeObjectsAtIndexes:removeIndexes];
+        if (removeIndexes.count && removeIndexes.count < contentsArray.count) {
+            [contentsArray removeObjectsAtIndexes:removeIndexes];
+        }
     } %orig;
 }
 %end
@@ -1406,8 +1423,8 @@ static NSURL *newCoverURL(NSURL *originalURL) {
             }
             actionTitle:LOC(@"Yes")
             cancelTitle:LOC(@"No")];
-            alertView.title = @"YTLite";
-            alertView.subtitle = [NSString stringWithFormat:LOC(@"AdvancedModeReminder"), @"YTLite", LOC(@"Version"), LOC(@"Advanced")];
+            alertView.title = @"Noctessia Tube";
+            alertView.subtitle = [NSString stringWithFormat:LOC(@"AdvancedModeReminder"), @"Noctessia Tube", LOC(@"Version"), LOC(@"Advanced")];
             [alertView show];
         });
     }
