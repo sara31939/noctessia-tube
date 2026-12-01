@@ -8,6 +8,18 @@
 
 ## ビルド
 
+### Mac で IPA を作る
+
+[Noctessia Tube Builder for Mac](https://github.com/sara31939/noctessia-tube/actions/workflows/mac-builder.yml) の成功した実行を開き、**Artifacts → Noctessia-Tube-Builder-macOS** をダウンロードします。ZIP を展開して **Noctessia Tube Builder.app** を開きます。macOS 13 以降の Apple Silicon と Intel Mac に対応します。
+
+1. アプリの案内に従い、初回だけ Cyan をセットアップします。Cyan が未導入の場合は Python 3.9 以降と [pipx](https://pipx.pypa.io/stable/installation/) が必要です。
+2. 手元のベース IPA と、ビルド成果物を展開して取り出した `ytlite.deb` を選びます。追加の拡張を使う場合は、その `.deb` も一緒に選べます。
+3. **IPA をビルド…** を押し、保存先を選びます。
+
+Builder のソースを Mac でビルドする場合は、Xcode または Command Line Tools を用意し、`bash MacBuilder/build-app.sh` を実行します。アプリは `MacBuilder/dist/` に作成されます。
+
+### 拡張部分をビルドする
+
 GitHub の **Actions → Build Noctessia Tube → Run workflow** で出力形式を選べます。プッシュとプルリクエストでは、このリポジトリのソースから deb をビルドします。成果物は各実行の **Artifacts → noctessia-tube-packages** にあります。
 
 | 形式 | 入力 |
@@ -18,7 +30,7 @@ GitHub の **Actions → Build Noctessia Tube → Run workflow** で出力形式
 
 `integrations` には、必要に応じて `YouPiP`、`YTUHD`、`YouQuality`、`ReturnYouTubeDislikes`、`YTABConfig`、`DontEatMyContent` をカンマ区切りで指定できます。各統合はそれぞれの提供元からビルドします。
 
-GitHub Releases にビルド済みファイルは添付しません。Actions の成果物は拡張部分とライセンス文書です。IPA が必要な場合は、手元のベース IPA とビルド成果物の `ytlite.deb` を使い、ローカルで Cyan を実行します。
+GitHub Releases にビルド済みファイルは添付しません。拡張部分の Actions 成果物には拡張とライセンス文書が入ります。ターミナルから IPA を作る場合は、手元のベース IPA と `ytlite.deb` を使って Cyan を実行できます。
 
 ```bash
 cyan -i base.ipa -o NoctessiaTube.ipa -uwef ytlite.deb
