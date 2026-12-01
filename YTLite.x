@@ -28,11 +28,6 @@ static UIImage *YTImageNamed(NSString *imageName) {
 - (NSMutableArray *)adPlacementsArray { return ytlBool(@"noAds") ? [NSMutableArray array] : %orig; }
 - (id)adBreakParams { return ytlBool(@"noAds") ? nil : %orig; }
 - (id)adNextParams { return ytlBool(@"noAds") ? nil : %orig; }
-- (id)adParams { return ytlBool(@"noAds") ? nil : %orig; }
-%end
-
-%hook YTLocalPlaybackController
-- (id)createAdsPlaybackCoordinator { return ytlBool(@"noAds") ? nil : %orig; }
 %end
 
 %hook YTDataUtils
@@ -80,8 +75,6 @@ static BOOL YTLIsAdElement(YTIElementRenderer *renderer) {
 - (BOOL)hasShoppingCompanionAdRenderer { return ytlBool(@"noAds") ? NO : %orig; }
 
 - (NSData *)elementData {
-    if (ytlBool(@"noAds") && YTLIsAdElement(self)) return nil;
-
     NSString *description = self.description;
     NSArray *shortsToRemove = @[@"shorts_shelf.eml", @"shorts_video_cell.eml", @"6Shorts"];
     for (NSString *shorts in shortsToRemove) {
@@ -117,14 +110,6 @@ static NSIndexSet *YTLAdEntryIndexes(NSArray *entries) {
     }];
 }
 
-static NSArray *YTLFilteredAdEntries(NSArray *entries) {
-    NSIndexSet *adIndexes = YTLAdEntryIndexes(entries);
-    if (adIndexes.count == 0) return entries;
-    NSMutableArray *filtered = [entries mutableCopy];
-    [filtered removeObjectsAtIndexes:adIndexes];
-    return filtered;
-}
-
 %hook YTSectionListViewController
 - (void)loadWithModel:(YTISectionListRenderer *)model {
     if (!ytlBool(@"noAds") || ![model respondsToSelector:@selector(contentsArray)]) {
@@ -151,7 +136,7 @@ static NSArray *YTLFilteredAdEntries(NSArray *entries) {
             [filteredModel.contentsArray[index].itemSectionRenderer.contentsArray removeObjectsAtIndexes:adItems];
         }
     }
-    if (adSections.count) {
+    if (adSections.count && adSections.count < sections.count) {
         if (!filteredModel) filteredModel = [model copy];
         [filteredModel.contentsArray removeObjectsAtIndexes:adSections];
     }
@@ -159,27 +144,30 @@ static NSArray *YTLFilteredAdEntries(NSArray *entries) {
 }
 %end
 
-%hook YTArraySectionViewModel
-- (id)initWithEntries:(NSArray *)entries {
-    return %orig(ytlBool(@"noAds") ? YTLFilteredAdEntries(entries) : entries);
-}
-
-- (id)initWithTransform:(id)transform entries:(NSArray *)entries {
-    return %orig(transform, ytlBool(@"noAds") ? YTLFilteredAdEntries(entries) : entries);
-}
-
-- (void)insertEntries:(NSArray *)entries atIndex:(NSUInteger)index {
-    NSArray *filtered = ytlBool(@"noAds") ? YTLFilteredAdEntries(entries) : entries;
-    if (filtered == entries || filtered.count) %orig(filtered, index);
-}
-
-- (void)replaceEntry:(id)previousEntry withEntry:(id)entry {
-    if (!ytlBool(@"noAds") || !YTLIsAdEntry(entry)) %orig;
-}
-%end
-
 %hook YTAdElementsCellExternallyManagedSlotAdapterImpl
 - (BOOL)isValidSlotType:(int)type { return ytlBool(@"noAds") ? NO : %orig; }
+%end
+
+static BOOL YTLIsAdPanelCommand(id command) {
+    // The root show command includes the identifier of the panel it opens.
+    static NSRegularExpression *adPanelIdentifiers;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        adPanelIdentifiers = [NSRegularExpression regularExpressionWithPattern:
+            @"(?<![A-Za-z0-9_-])(?:engagement-panel-ads|PAproduct_list|shopping_panel|product_engagement_panel)(?![A-Za-z0-9_-])"
+            options:0 error:nil];
+    });
+    NSString *commandDescription = [command description];
+    return commandDescription.length &&
+        [adPanelIdentifiers firstMatchInString:commandDescription options:0
+                                        range:NSMakeRange(0, commandDescription.length)] != nil;
+}
+
+%hook YTEngagementPanelViewControllerManager
+- (id)createNavigationControllerWithRootShowCommand:(id)command parentResponder:(id)parent delegate:(id)delegate {
+    if (ytlBool(@"noAds") && YTLIsAdPanelCommand(command)) return nil;
+    return %orig;
+}
 %end
 
 @protocol YTLReelAdModel
