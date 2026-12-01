@@ -15,7 +15,7 @@
 Actions 版はアドホック署名です。macOS が起動を許可しない場合は、下記のソースからのビルド手順を使えます。
 
 1. アプリの案内に従い、初回だけ Cyan をセットアップします。Cyan が未導入の場合は Python 3.9 以降と [pipx](https://pipx.pypa.io/stable/installation/) が必要です。
-2. 手元のベース IPA と、ビルド成果物を展開して取り出した `ytlite.deb` を選びます。追加の拡張を使う場合は、その `.deb` も一緒に選べます。
+2. 拡張を組み込む前のベース IPA と、ビルド成果物の `ytlite.deb` を選びます。前回 Builder が出力した IPA を再利用すると YTLite が二重にリンクされ、iPhone で起動できなくなります。
 3. **IPA をビルド…** を押し、保存先を選びます。
 
 Builder のソースを Mac でビルドする場合は、Xcode または Command Line Tools を用意し、`bash MacBuilder/build-app.sh` を実行します。アプリは `MacBuilder/dist/` に作成されます。

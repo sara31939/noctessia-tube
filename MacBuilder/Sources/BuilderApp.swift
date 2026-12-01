@@ -130,14 +130,19 @@ struct BuilderView: View {
     private var footer: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let failure {
-                DisclosureGroup("エラーの詳細") {
-                    Text(failure)
-                        .font(.caption.monospaced())
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.top, 6)
+                if failure.contains("\n") {
+                    DisclosureGroup("エラーの詳細") {
+                        Text(failure)
+                            .font(.caption.monospaced())
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 6)
+                    }
+                    .foregroundStyle(.red)
+                } else {
+                    Label(failure, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.red)
                 }
-                .foregroundStyle(.red)
             }
             HStack {
                 if let busy {

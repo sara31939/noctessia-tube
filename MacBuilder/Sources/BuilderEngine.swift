@@ -73,7 +73,10 @@ struct BuilderEngine: Sendable {
         defer { try? fileManager.removeItem(at: directory) }
         let log = directory.appendingPathComponent("build.log")
         let staged = directory.appendingPathComponent("output.ipa")
-        try verifyIPA(request.base, log: log, invalid: "ベース IPA を開けません。")
+        let baseContainsYTLite = try verifyIPA(request.base, log: log, invalid: "ベース IPA を開けません。")
+        guard !baseContainsYTLite else {
+            throw BuildError.message("この IPA にはすでに YTLite が入っています。拡張を組み込む前のベース IPA を選んでください。")
+        }
         let normalizedBase = try inputForCyan(request.base, in: directory)
         let normalizedPackages = try request.packages.map { try inputForCyan($0, in: directory) }
         guard Set(normalizedPackages.map(\.lastPathComponent)).count == normalizedPackages.count else {
@@ -86,7 +89,7 @@ struct BuilderEngine: Sendable {
         arguments.append("-f")
         arguments += normalizedPackages.map(\.path)
         try run(cyan, arguments, log: log)
-        try verifyIPA(staged, log: log, invalid: "有効な IPA が生成されませんでした。")
+        _ = try verifyIPA(staged, log: log, invalid: "有効な IPA が生成されませんでした。")
 
         // Recheck after the subprocess in case the output was replaced during the build.
         guard !sources.contains(where: { sameFile($0, output) }) else {
@@ -135,19 +138,22 @@ struct BuilderEngine: Sendable {
         return folder
     }
 
-    private func verifyIPA(_ url: URL, log: URL, invalid: String) throws {
+    private func verifyIPA(_ url: URL, log: URL, invalid: String) throws -> Bool {
         let unzip = URL(fileURLWithPath: "/usr/bin/unzip")
         do {
-            try run(unzip, ["-Z1", url.path, "Payload/*.app/Info.plist"], log: log)
+            try run(unzip, ["-Z1", url.path], log: log)
         } catch {
             throw BuildError.message("\(invalid)\n\n\(error.localizedDescription)")
         }
-        let entries = String(decoding: try Data(contentsOf: log), as: UTF8.self)
-        guard entries.split(whereSeparator: \.isNewline).contains(where: {
+        let entries = String(decoding: try Data(contentsOf: log), as: UTF8.self).split(whereSeparator: \.isNewline)
+        guard let infoPlist = entries.first(where: {
             $0.range(of: #"^Payload/[^/]+\.app/Info\.plist$"#, options: .regularExpression) != nil
         }) else {
             throw BuildError.message(invalid)
         }
+        let bundlePath = infoPlist.dropLast("/Info.plist".count)
+        return entries.contains("\(bundlePath)/Frameworks/YTLite.dylib"[...]) ||
+            entries.contains("\(bundlePath)/YTLite.dylib"[...])
     }
 
     private func run(_ executable: URL, _ arguments: [String], log: URL) throws {

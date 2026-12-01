@@ -8,6 +8,9 @@ trap 'rm -rf "$fixture"' EXIT
 mkdir -p "$fixture/Payload/Example.app"
 printf 'fixture\n' > "$fixture/Payload/Example.app/Info.plist"
 (cd "$fixture" && /usr/bin/zip -q "Base with spaces.ipa" "Payload/Example.app/Info.plist")
+mkdir -p "$fixture/Payload/Example.app/Frameworks"
+touch "$fixture/Payload/Example.app/Frameworks/YTLite.dylib"
+(cd "$fixture" && /usr/bin/zip -q "Patched.ipa" "Payload/Example.app/Info.plist" "Payload/Example.app/Frameworks/YTLite.dylib")
 touch "$fixture/ytlite.deb"
 
 cat > "$fixture/mock-cyan" <<'MOCK'
