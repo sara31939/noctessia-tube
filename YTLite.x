@@ -4,16 +4,6 @@ static UIImage *YTImageNamed(NSString *imageName) {
     return [UIImage imageNamed:imageName inBundle:[NSBundle mainBundle] compatibleWithTraitCollection:nil];
 }
 
-static BOOL useLegacyAdFiltering(void) {
-    static BOOL legacy;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
-        legacy = version.length && [version compare:@"21.0" options:NSNumericSearch] == NSOrderedAscending;
-    });
-    return legacy && ytlBool(@"noAds");
-}
-
 // YouTube-X (https://github.com/PoomSmart/YouTube-X/)
 // Background Playback
 %hook YTIPlayabilityStatus
@@ -26,25 +16,25 @@ static BOOL useLegacyAdFiltering(void) {
 
 // Disable Ads
 %hook YTIPlayerResponse
-- (BOOL)isMonetized { return ytlBool(@"noAds") ? NO : %orig; }
+- (BOOL)isMonetized { return ytlBool(@"noAds") ? NO : YES; }
 %end
 
 %hook YTDataUtils
-+ (id)spamSignalsDictionary { return useLegacyAdFiltering() ? nil : %orig; }
-+ (id)spamSignalsDictionaryWithoutIDFA { return useLegacyAdFiltering() ? nil : %orig; }
++ (id)spamSignalsDictionary { return ytlBool(@"noAds") ? nil : %orig; }
++ (id)spamSignalsDictionaryWithoutIDFA { return ytlBool(@"noAds") ? nil : %orig; }
 %end
 
 %hook YTAdsInnerTubeContextDecorator
-- (void)decorateContext:(id)context { if (!useLegacyAdFiltering()) %orig; }
+- (void)decorateContext:(id)context { if (!ytlBool(@"noAds")) %orig; }
 %end
 
 %hook YTAccountScopedAdsInnerTubeContextDecorator
-- (void)decorateContext:(id)context { if (!useLegacyAdFiltering()) %orig; }
+- (void)decorateContext:(id)context { if (!ytlBool(@"noAds")) %orig; }
 %end
 
 %hook YTIElementRenderer
 - (NSData *)elementData {
-    if (useLegacyAdFiltering() && self.hasCompatibilityOptions && self.compatibilityOptions.hasAdLoggingData) return nil;
+    if (self.hasCompatibilityOptions && self.compatibilityOptions.hasAdLoggingData && ytlBool(@"noAds")) return nil;
 
     NSString *description = [self description];
 
@@ -698,8 +688,24 @@ static BOOL findCell(ASNodeController *nodeController, NSArray <NSString *> *ide
     return NO;
 }
 
+static BOOL shouldHideFeedNode(ASCellNode *node) {
+    NSString *identifier = node.accessibilityIdentifier;
+    return [identifier isEqualToString:@"statement_banner.view"] ||
+        (ytlBool(@"hideShorts") && ([identifier isEqualToString:@"eml.shorts-grid"] ||
+                                  [identifier isEqualToString:@"eml.shorts-shelf"]));
+}
+
+@interface ASCollectionElement (NoctessiaFeed)
+- (ASCellNode *)nodeIfAllocated;
+@end
+
 %hook ASCollectionView
 - (CGSize)sizeForElement:(ASCollectionElement *)element {
+    if ([self isKindOfClass:%c(YTAsyncCollectionView)] && [element respondsToSelector:@selector(nodeIfAllocated)] &&
+        shouldHideFeedNode([element nodeIfAllocated])) {
+        return CGSizeZero;
+    }
+
     if ([self.accessibilityIdentifier isEqualToString:@"id.video.scrollable_action_bar"]) {
         ASCellNode *node = [element node];
         ASNodeController *nodeController = [node controller];
@@ -722,28 +728,40 @@ static BOOL findCell(ASNodeController *nodeController, NSArray <NSString *> *ide
 %end
 
 // Remove Premium Pop-up, Horizontal Video Carousel and Shorts (https://github.com/MiRO92/YTNoShorts)
+static char hiddenFeedCellKey;
+
+static void restoreFeedCell(UICollectionViewCell *cell) {
+    if (objc_getAssociatedObject(cell, &hiddenFeedCellKey)) {
+        cell.contentView.hidden = NO;
+        objc_setAssociatedObject(cell, &hiddenFeedCellKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+%hook UICollectionViewCell
+- (void)prepareForReuse {
+    restoreFeedCell(self);
+    %orig;
+}
+%end
+
 %hook YTAsyncCollectionView
 - (id)cellForItemAtIndexPath:(NSIndexPath *)indexPath {
     UICollectionViewCell *cell = %orig;
+    BOOL hide = ([cell isKindOfClass:%c(YTReelShelfCell)] && ytlBool(@"hideShorts")) ||
+                ([cell isKindOfClass:%c(YTHorizontalCardListCell)] && ytlBool(@"noContinueWatching"));
 
-    if ([cell isKindOfClass:objc_lookUpClass("_ASCollectionViewCell")]) {
-        _ASCollectionViewCell *cell = %orig;
-        if ([cell respondsToSelector:@selector(node)]) {
-            NSString *idToRemove = [[cell node] accessibilityIdentifier];
-            if ([idToRemove isEqualToString:@"statement_banner.view"] ||
-                (([idToRemove isEqualToString:@"eml.shorts-grid"] || [idToRemove isEqualToString:@"eml.shorts-shelf"]) && ytlBool(@"hideShorts"))) {
-                [self removeCellsAtIndexPath:indexPath];
-            }
-        }
-    } else if (([cell isKindOfClass:objc_lookUpClass("YTReelShelfCell")] && ytlBool(@"hideShorts")) ||
-        ([cell isKindOfClass:objc_lookUpClass("YTHorizontalCardListCell")] && ytlBool(@"noContinueWatching"))) {
-        [self removeCellsAtIndexPath:indexPath];
-    } return %orig;
-}
+    if ([cell isKindOfClass:%c(_ASCollectionViewCell)] && [cell respondsToSelector:@selector(node)]) {
+        hide = hide || shouldHideFeedNode([(_ASCollectionViewCell *)cell node]);
+    }
 
-%new
-- (void)removeCellsAtIndexPath:(NSIndexPath *)indexPath {
-    [self deleteItemsAtIndexPaths:@[indexPath]];
+    // YouTube owns the collection's data source. Leave its item indexes intact.
+    if (hide && !cell.contentView.hidden) {
+        objc_setAssociatedObject(cell, &hiddenFeedCellKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        cell.contentView.hidden = YES;
+    } else if (!hide) {
+        restoreFeedCell(cell);
+    }
+    return cell;
 }
 %end
 

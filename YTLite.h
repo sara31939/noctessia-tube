@@ -235,7 +235,6 @@ static inline NSUInteger ytlIndex(NSString *key, NSUInteger count, NSUInteger de
 @end
 
 @interface YTAsyncCollectionView : UICollectionView
-- (void)removeCellsAtIndexPath:(NSIndexPath *)indexPath;
 @end
 
 @interface YTReelTransparentStackView : UIStackView
