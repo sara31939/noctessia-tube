@@ -23,5 +23,5 @@ include $(THEOS_MAKE_PATH)/tweak.mk
 
 after-stage::
 	install -d "$(THEOS_STAGING_DIR)$(THEOS_PACKAGE_INSTALL_PREFIX)/usr/share/doc/com.dvntm.ytlite"
-	install -m 644 LICENSE LICENSE.NativeShare "$(THEOS_STAGING_DIR)$(THEOS_PACKAGE_INSTALL_PREFIX)/usr/share/doc/com.dvntm.ytlite/"
+	install -m 644 LICENSE LICENSE.YTLite LICENSE.Reachability "$(THEOS_STAGING_DIR)$(THEOS_PACKAGE_INSTALL_PREFIX)/usr/share/doc/com.dvntm.ytlite/"
 	install -m 644 CommentReplies/LICENSE "$(THEOS_STAGING_DIR)$(THEOS_PACKAGE_INSTALL_PREFIX)/usr/share/doc/com.dvntm.ytlite/LICENSE.CommentReplies"
