@@ -22,7 +22,7 @@ struct BuilderEngine: Sendable {
     static let setupCommand = "brew install pipx"
     static let cyanSource = "https://github.com/asdfzxcvbn/pyzule-rw/archive/740d3716dcd98c20c000f12cdb88f1f0b2a533a4.zip"
 
-    private let fileManager = FileManager.default
+    private var fileManager: FileManager { .default }
     private var searchPaths: [String] {
         let home = fileManager.homeDirectoryForCurrentUser
         let environment = ProcessInfo.processInfo.environment
@@ -74,12 +74,17 @@ struct BuilderEngine: Sendable {
         let log = directory.appendingPathComponent("build.log")
         let staged = directory.appendingPathComponent("output.ipa")
         try verifyIPA(request.base, log: log, invalid: "ベース IPA を開けません。")
-        var arguments = ["-i", request.base.path, "-o", staged.path, "-u", "-w", "-e"]
+        let normalizedBase = try inputForCyan(request.base, in: directory)
+        let normalizedPackages = try request.packages.map { try inputForCyan($0, in: directory) }
+        guard Set(normalizedPackages.map(\.lastPathComponent)).count == normalizedPackages.count else {
+            throw BuildError.message("同じファイル名の .deb が複数あります。ファイル名を区別してください。")
+        }
+        var arguments = ["-i", normalizedBase.path, "-o", staged.path, "-u", "-w", "-e"]
         let displayName = request.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         if !displayName.isEmpty { arguments += ["-n=\(displayName)"] }
         if !bundleID.isEmpty { arguments += ["-b", bundleID] }
         arguments.append("-f")
-        arguments += request.packages.map(\.path)
+        arguments += normalizedPackages.map(\.path)
         try run(cyan, arguments, log: log)
         try verifyIPA(staged, log: log, invalid: "有効な IPA が生成されませんでした。")
 
@@ -92,6 +97,24 @@ struct BuilderEngine: Sendable {
         } else {
             try fileManager.moveItem(at: staged, to: output)
         }
+    }
+
+    private func inputForCyan(_ original: URL, in directory: URL) throws -> URL {
+        let ext = original.pathExtension.lowercased()
+        let isPackage = ext == "deb"
+        let hasDifferentTargetName = original.resolvingSymlinksInPath().lastPathComponent != original.lastPathComponent
+        guard original.pathExtension != ext || (isPackage && hasDifferentTargetName) else { return original }
+        let aliases = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fileManager.createDirectory(at: aliases, withIntermediateDirectories: false)
+        let alias = aliases.appendingPathComponent(original.deletingPathExtension().lastPathComponent)
+            .appendingPathExtension(ext)
+        if isPackage {
+            // Cyan resolves package symlinks but still expects the name passed to -f.
+            try fileManager.copyItem(at: original.resolvingSymlinksInPath(), to: alias)
+        } else {
+            try fileManager.createSymbolicLink(at: alias, withDestinationURL: original)
+        }
+        return alias
     }
 
     private func sameFile(_ first: URL, _ second: URL) -> Bool {

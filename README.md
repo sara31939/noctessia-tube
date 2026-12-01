@@ -12,6 +12,8 @@
 
 [Noctessia Tube Builder for Mac](https://github.com/sara31939/noctessia-tube/actions/workflows/mac-builder.yml) の成功した実行を開き、**Artifacts → Noctessia-Tube-Builder-macOS** をダウンロードします。ZIP を展開して **Noctessia Tube Builder.app** を開きます。macOS 13 以降の Apple Silicon と Intel Mac に対応します。
 
+Actions 版はアドホック署名です。macOS が起動を許可しない場合は、下記のソースからのビルド手順を使えます。
+
 1. アプリの案内に従い、初回だけ Cyan をセットアップします。Cyan が未導入の場合は Python 3.9 以降と [pipx](https://pipx.pypa.io/stable/installation/) が必要です。
 2. 手元のベース IPA と、ビルド成果物を展開して取り出した `ytlite.deb` を選びます。追加の拡張を使う場合は、その `.deb` も一緒に選べます。
 3. **IPA をビルド…** を押し、保存先を選びます。
