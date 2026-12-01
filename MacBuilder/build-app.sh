@@ -12,11 +12,9 @@ app="$work/Noctessia Tube Builder.app"
 mkdir -p "$app/Contents/MacOS"
 sdk=$(xcrun --sdk macosx --show-sdk-path)
 
-for arch in arm64 x86_64; do
-    xcrun --sdk macosx swiftc -parse-as-library -O -sdk "$sdk" \
-        -target "$arch-apple-macosx13.0" "$source_dir"/Sources/*.swift -o "$work/builder-$arch"
-done
-lipo -create "$work"/builder-* -output "$app/Contents/MacOS/NoctessiaTubeBuilder"
+xcrun --sdk macosx swiftc -swift-version 6 -parse-as-library -O -sdk "$sdk" \
+    -target arm64-apple-macosx13.0 "$source_dir"/Sources/*.swift \
+    -o "$app/Contents/MacOS/NoctessiaTubeBuilder"
 cp "$source_dir/Info.plist" "$app/Contents/Info.plist"
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --strict "$app"

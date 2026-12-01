@@ -10,7 +10,7 @@
 
 ### Mac で IPA を作る
 
-[Noctessia Tube Builder for Mac](https://github.com/sara31939/noctessia-tube/actions/workflows/mac-builder.yml) の成功した実行を開き、**Artifacts → Noctessia-Tube-Builder-macOS** をダウンロードします。ZIP を展開して **Noctessia Tube Builder.app** を開きます。macOS 13 以降の Apple Silicon と Intel Mac に対応します。
+[Noctessia Tube Builder for Mac](https://github.com/sara31939/noctessia-tube/actions/workflows/mac-builder.yml) の成功した実行を開き、**Artifacts → Noctessia-Tube-Builder-macOS-arm64** をダウンロードします。ZIP を展開して **Noctessia Tube Builder.app** を開きます。1.1 以降は macOS 13 以上の Apple Silicon（M1 以降）向けです。
 
 Actions 版はアドホック署名です。macOS が起動を許可しない場合は、下記のソースからのビルド手順を使えます。
 
@@ -19,6 +19,8 @@ Actions 版はアドホック署名です。macOS が起動を許可しない場
 3. **IPA をビルド…** を押し、保存先を選びます。
 
 Builder のソースを Mac でビルドする場合は、Xcode または Command Line Tools を用意し、`bash MacBuilder/build-app.sh` を実行します。アプリは `MacBuilder/dist/` に作成されます。
+
+GitHub Actions は `macos-latest` の Apple Silicon 環境で、アプリの起動と模擬 IPA のビルドを確認します。各実行のログで実際にテストした OS バージョンを確認できます。新しい macOS が使用可能になったら、同じ検証をその環境で実行できます。
 
 ### 拡張部分をビルドする
 

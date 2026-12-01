@@ -26,6 +26,6 @@ printf 'fixture failure\n' >&2
 exit 1
 MOCK
 chmod +x "$fixture/"*-cyan
-xcrun swiftc -parse-as-library "$source_dir/Sources/BuilderEngine.swift" \
+xcrun swiftc -swift-version 6 -parse-as-library "$source_dir/Sources/BuilderEngine.swift" \
     "$source_dir/Checks/EngineSmokeTest.swift" -o "$fixture/smoke"
 "$fixture/smoke" "$fixture"

@@ -19,14 +19,19 @@ jobs:
           persist-credentials: false
       - name: Check local packaging flow with a synthetic IPA
         run: bash MacBuilder/Checks/smoke.sh
-      - name: Build and verify universal Mac app
+      - name: Build and launch the Apple Silicon app
         run: |
+          sw_vers
+          test "$(uname -m)" = arm64
           bash MacBuilder/build-app.sh "$RUNNER_TEMP/noctessia"
           app="$RUNNER_TEMP/noctessia/Noctessia Tube Builder.app"
-          lipo "$app/Contents/MacOS/NoctessiaTubeBuilder" -verify_arch arm64 x86_64
-          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/Noctessia-Tube-Builder-macOS.zip"
+          test "$(lipo "$app/Contents/MacOS/NoctessiaTubeBuilder" -archs)" = arm64
+          xcrun swiftc -swift-version 6 MacBuilder/Checks/AppLaunchCheck.swift -o "$RUNNER_TEMP/noctessia-launch-check"
+          open -n "$app"
+          "$RUNNER_TEMP/noctessia-launch-check" "$app"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/Noctessia-Tube-Builder-macOS-arm64.zip"
       - uses: actions/upload-artifact@v7
         with:
-          name: Noctessia-Tube-Builder-macOS
-          path: ${{ runner.temp }}/Noctessia-Tube-Builder-macOS.zip
+          name: Noctessia-Tube-Builder-macOS-arm64
+          path: ${{ runner.temp }}/Noctessia-Tube-Builder-macOS-arm64.zip
           if-no-files-found: error
