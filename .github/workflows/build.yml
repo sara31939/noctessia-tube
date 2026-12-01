@@ -79,7 +79,7 @@ jobs:
           make -C source package DEBUG=0 FINALPACKAGE=1
           mkdir -p output
           cp source/packages/*.deb output/ytlite.deb
-          cp source/LICENSE source/LICENSE.YTLite source/LICENSE.Reachability output/
+          cp source/LICENSE source/LICENSE.YTLite source/LICENSE.Reachability source/LICENSE.YouTube-X output/
           cp source/CommentReplies/LICENSE output/LICENSE.CommentReplies
 
       - name: Build optional integrations

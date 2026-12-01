@@ -1,4 +1,10 @@
 #import "YTLite.h"
+#import <objc/message.h>
+#import "../protobuf/objectivec/GPBDescriptor.h"
+
+@interface GPBMessage (YTLReelExtensions)
+- (NSArray<GPBExtensionDescriptor *> *)extensionsCurrentlySet;
+@end
 
 static UIImage *YTImageNamed(NSString *imageName) {
     return [UIImage imageNamed:imageName inBundle:[NSBundle mainBundle] compatibleWithTraitCollection:nil];
@@ -22,6 +28,11 @@ static UIImage *YTImageNamed(NSString *imageName) {
 - (NSMutableArray *)adPlacementsArray { return ytlBool(@"noAds") ? [NSMutableArray array] : %orig; }
 - (id)adBreakParams { return ytlBool(@"noAds") ? nil : %orig; }
 - (id)adNextParams { return ytlBool(@"noAds") ? nil : %orig; }
+- (id)adParams { return ytlBool(@"noAds") ? nil : %orig; }
+%end
+
+%hook YTLocalPlaybackController
+- (id)createAdsPlaybackCoordinator { return ytlBool(@"noAds") ? nil : %orig; }
 %end
 
 %hook YTDataUtils
@@ -37,6 +48,30 @@ static UIImage *YTImageNamed(NSString *imageName) {
 - (void)decorateContext:(id)context { if (!ytlBool(@"noAds")) %orig; }
 %end
 
+%hook YTAccountScopedAdsInnerTubeContextDecoratorImpl
+- (void)decorateContext:(id)context { if (!ytlBool(@"noAds")) %orig; }
+- (void)decorateContext:(id)context serviceType:(long long)type { if (!ytlBool(@"noAds")) %orig; }
+%end
+
+%hook YTAdsInnerTubeContextDecoratorImpl
+- (void)decorateContext:(id)context { if (!ytlBool(@"noAds")) %orig; }
+- (void)decorateContext:(id)context serviceType:(long long)type { if (!ytlBool(@"noAds")) %orig; }
+%end
+
+static BOOL YTLIsAdElement(YTIElementRenderer *renderer) {
+    if (renderer.hasCompatibilityOptions && renderer.compatibilityOptions.hasAdLoggingData) return YES;
+
+    static NSSet<NSString *> *adLayouts;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        adLayouts = [NSSet setWithArray:@[@"brand_promo", @"brand_video_shelf", @"feed_ad_metadata",
+                                          @"grid_ads_image_layout", @"text_search_ad",
+                                          @"product_carousel", @"product_engagement_panel", @"product_item",
+                                          @"video_display_full_layout", @"video_display_full_buttoned_layout"]];
+    });
+    return renderer && [adLayouts containsObject:renderer.description];
+}
+
 %hook YTIElementRenderer
 // Companion ads can open a sponsor panel while the main video keeps playing.
 - (id)companionAd { return ytlBool(@"noAds") ? nil : %orig; }
@@ -45,15 +80,9 @@ static UIImage *YTImageNamed(NSString *imageName) {
 - (BOOL)hasShoppingCompanionAdRenderer { return ytlBool(@"noAds") ? NO : %orig; }
 
 - (NSData *)elementData {
-    if (self.hasCompatibilityOptions && self.compatibilityOptions.hasAdLoggingData && ytlBool(@"noAds")) return nil;
+    if (ytlBool(@"noAds") && YTLIsAdElement(self)) return nil;
 
-    NSString *description = [self description];
-
-    NSArray *ads = @[@"brand_promo", @"product_carousel", @"product_engagement_panel", @"product_item", @"text_search_ad", @"text_image_button_layout", @"carousel_headered_layout", @"carousel_footered_layout", @"square_image_layout", @"landscape_image_wide_button_layout", @"feed_ad_metadata"];
-    if (ytlBool(@"noAds") && [ads containsObject:description]) {
-        return [NSData data];
-    }
-
+    NSString *description = self.description;
     NSArray *shortsToRemove = @[@"shorts_shelf.eml", @"shorts_video_cell.eml", @"6Shorts"];
     for (NSString *shorts in shortsToRemove) {
         if (ytlBool(@"hideShorts") && [description containsString:shorts] && ![description containsString:@"history*"]) {
@@ -65,24 +94,139 @@ static UIImage *YTImageNamed(NSString *imageName) {
 }
 %end
 
+static BOOL YTLIsAdEntry(id entry) {
+    if ([entry isKindOfClass:%c(YTIElementRenderer)]) return YTLIsAdElement(entry);
+
+    const SEL adFlags[] = {
+        @selector(hasPromotedVideoRenderer), @selector(hasCompactPromotedVideoRenderer),
+        @selector(hasPromotedVideoInlineMutedRenderer), @selector(hasAdSlotRenderer),
+        @selector(hasDisplayAdRenderer), @selector(hasPromotedSparklesWebRenderer),
+        @selector(hasPromotedSparklesTextSearchRenderer)
+    };
+    for (NSUInteger index = 0; index < sizeof(adFlags) / sizeof(adFlags[0]); index++) {
+        SEL flag = adFlags[index];
+        if ([entry respondsToSelector:flag] && ((BOOL (*)(id, SEL))objc_msgSend)(entry, flag)) return YES;
+    }
+    id renderer = [entry respondsToSelector:@selector(elementRenderer)] ? [entry elementRenderer] : nil;
+    return [renderer isKindOfClass:%c(YTIElementRenderer)] && YTLIsAdElement(renderer);
+}
+
+static NSIndexSet *YTLAdEntryIndexes(NSArray *entries) {
+    return [entries indexesOfObjectsPassingTest:^BOOL(id entry, NSUInteger index, BOOL *stop) {
+        return YTLIsAdEntry(entry);
+    }];
+}
+
+static NSArray *YTLFilteredAdEntries(NSArray *entries) {
+    NSIndexSet *adIndexes = YTLAdEntryIndexes(entries);
+    if (adIndexes.count == 0) return entries;
+    NSMutableArray *filtered = [entries mutableCopy];
+    [filtered removeObjectsAtIndexes:adIndexes];
+    return filtered;
+}
+
 %hook YTSectionListViewController
 - (void)loadWithModel:(YTISectionListRenderer *)model {
-    if (ytlBool(@"noAds") && [model respondsToSelector:@selector(contentsArray)]) {
-        NSMutableArray <YTISectionListSupportedRenderers *> *contentsArray = model.contentsArray;
-        NSIndexSet *removeIndexes = [contentsArray indexesOfObjectsPassingTest:^BOOL(YTISectionListSupportedRenderers *renderers, NSUInteger idx, BOOL *stop) {
-            YTIItemSectionRenderer *sectionRenderer = renderers.itemSectionRenderer;
-            NSArray<YTIItemSectionSupportedRenderers *> *items = sectionRenderer.contentsArray;
-            if (!items.count) return NO;
-            for (YTIItemSectionSupportedRenderers *item in items) {
-                if (!item.hasPromotedVideoRenderer && !item.hasCompactPromotedVideoRenderer &&
-                    !item.hasPromotedVideoInlineMutedRenderer) return NO;
-            }
-            return YES;
-        }];
-        if (removeIndexes.count && removeIndexes.count < contentsArray.count) {
-            [contentsArray removeObjectsAtIndexes:removeIndexes];
+    if (!ytlBool(@"noAds") || ![model respondsToSelector:@selector(contentsArray)]) {
+        %orig;
+        return;
+    }
+
+    NSArray<YTISectionListSupportedRenderers *> *sections = model.contentsArray;
+    NSMutableIndexSet *adSections = [NSMutableIndexSet indexSet];
+    YTISectionListRenderer *filteredModel = nil;
+    for (NSUInteger index = 0; index < sections.count; index++) {
+        YTISectionListSupportedRenderers *section = sections[index];
+        if (YTLIsAdEntry(section)) {
+            [adSections addIndex:index];
+            continue;
         }
-    } %orig;
+        NSArray *items = section.itemSectionRenderer.contentsArray;
+        NSIndexSet *adItems = YTLAdEntryIndexes(items);
+        if (adItems.count == 0) continue;
+        if (adItems.count == items.count) {
+            [adSections addIndex:index];
+        } else {
+            if (!filteredModel) filteredModel = [model copy];
+            [filteredModel.contentsArray[index].itemSectionRenderer.contentsArray removeObjectsAtIndexes:adItems];
+        }
+    }
+    if (adSections.count) {
+        if (!filteredModel) filteredModel = [model copy];
+        [filteredModel.contentsArray removeObjectsAtIndexes:adSections];
+    }
+    %orig(filteredModel ?: model);
+}
+%end
+
+%hook YTArraySectionViewModel
+- (id)initWithEntries:(NSArray *)entries {
+    return %orig(ytlBool(@"noAds") ? YTLFilteredAdEntries(entries) : entries);
+}
+
+- (id)initWithTransform:(id)transform entries:(NSArray *)entries {
+    return %orig(transform, ytlBool(@"noAds") ? YTLFilteredAdEntries(entries) : entries);
+}
+
+- (void)insertEntries:(NSArray *)entries atIndex:(NSUInteger)index {
+    NSArray *filtered = ytlBool(@"noAds") ? YTLFilteredAdEntries(entries) : entries;
+    if (filtered == entries || filtered.count) %orig(filtered, index);
+}
+
+- (void)replaceEntry:(id)previousEntry withEntry:(id)entry {
+    if (!ytlBool(@"noAds") || !YTLIsAdEntry(entry)) %orig;
+}
+%end
+
+%hook YTAdElementsCellExternallyManagedSlotAdapterImpl
+- (BOOL)isValidSlotType:(int)type { return ytlBool(@"noAds") ? NO : %orig; }
+%end
+
+@protocol YTLReelAdModel
+- (int)videoType;
+- (id)renderer;
+- (GPBMessage *)customData;
+@end
+
+static BOOL YTLIsReelAd(id<YTLReelAdModel> model) {
+    // YouTube's reel model uses video type 3 for video ads.
+    if ([(id)model respondsToSelector:@selector(videoType)] && model.videoType == 3) return YES;
+    if (![(id)model isKindOfClass:%c(YTReelNonVideoContentModel)]) return NO;
+
+    GPBMessage *customData = [(id<YTLReelAdModel>)model.renderer customData];
+    if (![customData respondsToSelector:@selector(extensionsCurrentlySet)]) return NO;
+    for (GPBExtensionDescriptor *extension in customData.extensionsCurrentlySet) {
+        if ([extension.singletonName hasSuffix:@"_reelNonVideoAdsCustomData"]) return YES;
+    }
+    return NO;
+}
+
+static id YTLFilterReelModel(id model) {
+    return ytlBool(@"noAds") && YTLIsReelAd(model) ? nil : model;
+}
+
+%hook YTReelContentModel
++ (id)makeContentModelForEntry:(id)entry { return YTLFilterReelModel(%orig); }
+%end
+
+%hook YTReelDataSource
+- (id)makeContentModelForEntry:(id)entry { return YTLFilterReelModel(%orig); }
+%end
+
+%hook YTReelInfinitePlaybackDataSource
+- (id)makeContentModelForEntry:(id)entry { return YTLFilterReelModel(%orig); }
+
+- (void)setReels:(NSMutableOrderedSet *)reels {
+    if (ytlBool(@"noAds")) {
+        NSIndexSet *adIndexes = [reels indexesOfObjectsPassingTest:^BOOL(id model, NSUInteger index, BOOL *stop) {
+            return YTLIsReelAd(model);
+        }];
+        if (adIndexes.count) {
+            reels = [reels mutableCopy];
+            [reels removeObjectsAtIndexes:adIndexes];
+        }
+    }
+    %orig(reels);
 }
 %end
 
@@ -287,7 +431,9 @@ static UIImage *YTImageNamed(NSString *imageName) {
 %hook YTMainAppVideoPlayerOverlayViewController
 - (void)setPaidContentWithPlayerData:(id)data { if (!ytlBool(@"noPromotionCards")) %orig; }
 - (void)playerOverlayProvider:(YTPlayerOverlayProvider *)provider didInsertPlayerOverlay:(YTPlayerOverlay *)overlay {
-    if ([[overlay overlayIdentifier] isEqualToString:@"player_overlay_paid_content"] && ytlBool(@"noPromotionCards")) return;
+    NSString *identifier = overlay.overlayIdentifier;
+    if ([identifier isEqualToString:@"player_overlay_paid_content"] && ytlBool(@"noPromotionCards")) return;
+    if ([identifier isEqualToString:@"player_overlay_product_in_video"] && ytlBool(@"noAds")) return;
     %orig;
 }
 %end

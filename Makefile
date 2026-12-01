@@ -7,7 +7,7 @@ endif
 DEBUG=0
 FINALPACKAGE=1
 ARCHS = arm64
-PACKAGE_VERSION = 3.0.6
+PACKAGE_VERSION = 3.0.7
 TARGET := iphone:clang:16.5:13.0
 
 include $(THEOS)/makefiles/common.mk
@@ -23,5 +23,5 @@ include $(THEOS_MAKE_PATH)/tweak.mk
 
 after-stage::
 	install -d "$(THEOS_STAGING_DIR)$(THEOS_PACKAGE_INSTALL_PREFIX)/usr/share/doc/com.dvntm.ytlite"
-	install -m 644 LICENSE LICENSE.YTLite LICENSE.Reachability "$(THEOS_STAGING_DIR)$(THEOS_PACKAGE_INSTALL_PREFIX)/usr/share/doc/com.dvntm.ytlite/"
+	install -m 644 LICENSE LICENSE.YTLite LICENSE.Reachability LICENSE.YouTube-X "$(THEOS_STAGING_DIR)$(THEOS_PACKAGE_INSTALL_PREFIX)/usr/share/doc/com.dvntm.ytlite/"
 	install -m 644 CommentReplies/LICENSE "$(THEOS_STAGING_DIR)$(THEOS_PACKAGE_INSTALL_PREFIX)/usr/share/doc/com.dvntm.ytlite/LICENSE.CommentReplies"

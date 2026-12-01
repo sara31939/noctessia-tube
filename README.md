@@ -47,4 +47,5 @@ Noctessia Tube の組み合わせたソースとビルドは [GPL-3.0-or-later](
 - dayanch96 と各コントリビューターの [YTLite 3.0.1 のソース](https://github.com/dayanch96/YTLite/tree/d68f3866981c735d2ed6dcd7c95ca8a16b7ba585) を使用しています。当時の MIT ライセンスを [LICENSE.YTLite](LICENSE.YTLite) に収録しています。
 - [YTNativeShare.x](YTNativeShare.x) の表示は GPL-3.0-or-later です。[ライセンス本文](LICENSE)
 - [返信欄の互換処理](CommentReplies/CommentReplies.x) は [YouTubeLegacy の修正](https://github.com/PoomSmart/YouTubeLegacy/commit/1889df22df27fc7ab34230fb240e5d688e81ce54) を元にしています。[MIT ライセンス](CommentReplies/LICENSE)
+- 一部の広告フィルターは [YouTube-X](https://github.com/PoomSmart/YouTube-X) の実装を元にしています。[MIT ライセンス](LICENSE.YouTube-X)
 - Reachability の著作権表示と利用条件を [LICENSE.Reachability](LICENSE.Reachability) に収録しています。
