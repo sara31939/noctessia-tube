@@ -17,6 +17,11 @@ static UIImage *YTImageNamed(NSString *imageName) {
 // Disable Ads
 %hook YTIPlayerResponse
 - (BOOL)isMonetized { return ytlBool(@"noAds") ? NO : %orig; }
+- (NSMutableArray *)playerAdsArray { return ytlBool(@"noAds") ? [NSMutableArray array] : %orig; }
+- (NSMutableArray *)adSlotsArray { return ytlBool(@"noAds") ? [NSMutableArray array] : %orig; }
+- (NSMutableArray *)adPlacementsArray { return ytlBool(@"noAds") ? [NSMutableArray array] : %orig; }
+- (id)adBreakParams { return ytlBool(@"noAds") ? nil : %orig; }
+- (id)adNextParams { return ytlBool(@"noAds") ? nil : %orig; }
 %end
 
 %hook YTDataUtils
