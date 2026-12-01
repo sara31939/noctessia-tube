@@ -2,6 +2,7 @@
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
 #import <dlfcn.h>
+#import <objc/runtime.h>
 
 #define YT_BUNDLE_ID @"com.google.ios.youtube"
 #define YT_NAME @"YouTube"
@@ -68,29 +69,41 @@ static NSString *accessGroupID() {
 %hook SSOConfiguration
 - (id)initWithClientID:(id)clientID supportedAccountServices:(id)supportedAccountServices {
     self = %orig;
-    [self setValue:YT_NAME forKey:@"_shortAppName"];
-    [self setValue:YT_BUNDLE_ID forKey:@"_applicationIdentifier"];
+    Class configurationClass = object_getClass(self);
+    if ([configurationClass accessInstanceVariablesDirectly]) {
+        Ivar shortAppName = class_getInstanceVariable(configurationClass, "_shortAppName");
+        if (shortAppName && ivar_getTypeEncoding(shortAppName)[0] == '@') {
+            [self setValue:YT_NAME forKey:@"_shortAppName"];
+        }
+        Ivar applicationIdentifier = class_getInstanceVariable(configurationClass, "_applicationIdentifier");
+        if (applicationIdentifier && ivar_getTypeEncoding(applicationIdentifier)[0] == '@') {
+            [self setValue:YT_BUNDLE_ID forKey:@"_applicationIdentifier"];
+        }
+    }
     return self;
 }
 %end
 
-BOOL isSelf() {
+static BOOL calledFromMainApp(NSBundle *bundle) {
+    if (bundle != NSBundle.mainBundle) return NO;
+
     NSArray *address = [NSThread callStackReturnAddresses];
+    if (address.count <= 2) return NO;
+
     Dl_info info = {0};
-    if (dladdr((void *)[address[2] longLongValue], &info) == 0) return NO;
+    if (dladdr((void *)[address[2] unsignedLongLongValue], &info) == 0 || !info.dli_fname) return NO;
     NSString *path = [NSString stringWithUTF8String:info.dli_fname];
-    return [path hasPrefix:NSBundle.mainBundle.bundlePath];
+    return [path hasPrefix:[bundle.bundlePath stringByAppendingString:@"/"]];
 }
 
 %hook NSBundle
 - (NSString *)bundleIdentifier {
-    return isSelf() ? YT_BUNDLE_ID : %orig;
+    return calledFromMainApp(self) ? YT_BUNDLE_ID : %orig;
 }
 
 - (NSDictionary *)infoDictionary {
     NSDictionary *dict = %orig;
-    if (!isSelf())
-        return %orig;
+    if (!calledFromMainApp(self)) return dict;
     NSMutableDictionary *info = [dict mutableCopy];
     if (info[@"CFBundleIdentifier"]) info[@"CFBundleIdentifier"] = YT_BUNDLE_ID;
     if (info[@"CFBundleDisplayName"]) info[@"CFBundleDisplayName"] = YT_NAME;
@@ -99,7 +112,7 @@ BOOL isSelf() {
 }
 
 - (id)objectForInfoDictionaryKey:(NSString *)key {
-    if (!isSelf())
+    if (!calledFromMainApp(self))
         return %orig;
     if ([key isEqualToString:@"CFBundleIdentifier"])
         return YT_BUNDLE_ID;
