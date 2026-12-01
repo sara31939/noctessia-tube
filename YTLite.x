@@ -16,7 +16,7 @@ static UIImage *YTImageNamed(NSString *imageName) {
 
 // Disable Ads
 %hook YTIPlayerResponse
-- (BOOL)isMonetized { return ytlBool(@"noAds") ? NO : YES; }
+- (BOOL)isMonetized { return ytlBool(@"noAds") ? NO : %orig; }
 %end
 
 %hook YTDataUtils
@@ -33,6 +33,12 @@ static UIImage *YTImageNamed(NSString *imageName) {
 %end
 
 %hook YTIElementRenderer
+// Companion ads can open a sponsor panel while the main video keeps playing.
+- (id)companionAd { return ytlBool(@"noAds") ? nil : %orig; }
+- (BOOL)hasCompanionAdRenderer { return ytlBool(@"noAds") ? NO : %orig; }
+- (BOOL)hasAppPromoCompanionAdRenderer { return ytlBool(@"noAds") ? NO : %orig; }
+- (BOOL)hasShoppingCompanionAdRenderer { return ytlBool(@"noAds") ? NO : %orig; }
+
 - (NSData *)elementData {
     if (self.hasCompatibilityOptions && self.compatibilityOptions.hasAdLoggingData && ytlBool(@"noAds")) return nil;
 
