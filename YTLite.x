@@ -1,5 +1,6 @@
 #import "YTLite.h"
 #import <AVFoundation/AVFoundation.h>
+#import <os/log.h>
 #import "Utils/YTLMediaFeatures.h"
 #import <objc/message.h>
 #import "../protobuf/objectivec/GPBDescriptor.h"
@@ -692,6 +693,67 @@ static AVAsset *currentWatchAsset(YTPlayerViewController *controller, NSString *
     return [layer isKindOfClass:AVPlayerLayer.class] ? layer.player.currentItem.asset : nil;
 }
 
+// Record the owner of each HAM item without extending its playback lifetime.
+static NSMapTable *hamQueuesByItem(void) {
+    static NSMapTable *owners;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ owners = [NSMapTable weakToWeakObjectsMapTable]; });
+    return owners;
+}
+
+%hook MLHAMQueuePlayer
+- (id)currentPlayerItem {
+    id item = %orig;
+    if (item) {
+        @synchronized (hamQueuesByItem()) { [hamQueuesByItem() setObject:self forKey:item]; }
+    }
+    return item;
+}
+%end
+
+static void waitForWatchAsset(YTPlayerViewController *controller, NSString *videoID, NSUInteger remaining,
+                              void (^ready)(AVAsset *)) {
+    if (![videoID isEqual:controller.contentVideoID] ||
+        ([controller respondsToSelector:@selector(isPlayingAd)] && controller.isPlayingAd)) {
+        ready(nil);
+        return;
+    }
+    AVAsset *asset = currentWatchAsset(controller, videoID);
+    if (asset || !remaining) {
+        ready(asset);
+        return;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        waitForWatchAsset(controller, videoID, remaining - 1, ready);
+    });
+}
+
+static void downloadWatchVideo(YTPlayerViewController *controller, NSString *videoID,
+                               void (^completion)(NSURL *, YTLVideoDownloadStatus)) {
+    NSArray *sources = watchResponseSourcesForVideo(controller, videoID);
+    NSTimeInterval duration = controller.activeVideo.totalMediaTime;
+    AVAsset *asset = currentWatchAsset(controller, videoID);
+    id item = YTLMediaObjectProperty(controller.activeVideo, @selector(playerItem));
+    id queue = nil;
+    if (item && !asset) {
+        @synchronized (hamQueuesByItem()) { queue = [hamQueuesByItem() objectForKey:item]; }
+    }
+    BOOL canSwitch = queue && [queue respondsToSelector:@selector(maybeSwitchToAVPlayer)] &&
+        YTLMediaObjectProperty(queue, @selector(currentPlayerItem)) == item &&
+        !([controller respondsToSelector:@selector(isPlayingAd)] && controller.isPlayingAd);
+    os_log(OS_LOG_DEFAULT, "Native download: item=%{public}s renderer=%{public}s switch=%{public}d",
+           item ? object_getClassName(item) : "none",
+           object_getClassName(YTLMediaObjectProperty(YTLMediaObjectProperty(controller, @selector(playerView)), @selector(renderingView))) ?: "none", canSwitch);
+    if (!canSwitch) {
+        YTLDownloadWatchAsset(asset, duration, sources, videoID, completion);
+        return;
+    }
+    ((void (*)(id, SEL))objc_msgSend)(queue, @selector(maybeSwitchToAVPlayer));
+    waitForWatchAsset(controller, videoID, 12, ^(AVAsset *switched) {
+        YTLDownloadWatchAsset(switched, duration, sources, videoID, completion);
+    });
+}
+
 @interface YTLVideoFilePicker : UIDocumentPickerViewController
 @property (nonatomic, strong) NSURL *temporaryDirectory;
 @end
@@ -713,7 +775,7 @@ static BOOL downloadFromOfflineButton(NSString *videoID) {
     if (downloadInProgress) return YES;
 
     downloadInProgress = YES;
-    YTLDownloadWatchAsset(currentWatchAsset(player, videoID), player.activeVideo.totalMediaTime, watchResponseSourcesForVideo(player, videoID), videoID, ^(NSURL *file, YTLVideoDownloadStatus status) {
+    downloadWatchVideo(player, videoID, ^(NSURL *file, YTLVideoDownloadStatus status) {
         downloadInProgress = NO;
         UIViewController *current = [%c(YTUIUtils) topViewControllerForPresenting];
         if (!file) {
