@@ -3,7 +3,6 @@
 "RemoveAdsDesc" = "アプリ内の広告を削除します";
 "SponsorBlock" = "SponsorBlock";
 "SponsorBlockDesc" = "投稿者が動画に入れたスポンサー区間をスキップします。動画 ID のハッシュの先頭4桁を SponsorBlock に送信します。";
-"VideoActions" = "動画の操作";
 "SaveVideoFile" = "動画をダウンロード";
 "VideoDownloadInProgress" = "動画をダウンロード中…";
 "VideoDownloadUnavailable" = "動画をダウンロードできませんでした。対応する MP4 がないか、通信に失敗した可能性があります。";

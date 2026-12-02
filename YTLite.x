@@ -610,9 +610,129 @@ static void updateSponsorBlock(YTPlayerViewController *player, YTSingleVideoCont
     });
 }
 
+static __weak YTPlayerViewController *watchDownloadPlayer;
+
+static void trackWatchDownloadPlayer(YTPlayerViewController *player) {
+    if (NSThread.isMainThread &&
+        [player.activeVideoPlayerOverlay isKindOfClass:%c(YTMainAppVideoPlayerOverlayViewController)]) {
+        watchDownloadPlayer = player;
+    }
+}
+
+static BOOL downloadFromOfflineButton(NSString *videoID) {
+    if (!NSThread.isMainThread || videoID.length == 0) return NO;
+    YTPlayerViewController *player = watchDownloadPlayer;
+    if (!player.viewIfLoaded.window || ![videoID isEqualToString:player.contentVideoID]) return NO;
+
+    static BOOL downloadInProgress;
+    UIViewController *presenter = [%c(YTUIUtils) topViewControllerForPresenting];
+    [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"VideoDownloadInProgress") firstResponder:presenter] send];
+    if (downloadInProgress) return YES;
+
+    downloadInProgress = YES;
+    YTLDownloadVideo(player.playerResponse.playerData, videoID, ^(NSURL *file) {
+        downloadInProgress = NO;
+        UIViewController *current = [%c(YTUIUtils) topViewControllerForPresenting];
+        if (!file) {
+            [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"VideoDownloadUnavailable") firstResponder:current] send];
+            return;
+        }
+        NSURL *directory = file.URLByDeletingLastPathComponent;
+        if (!current.viewIfLoaded.window) {
+            [NSFileManager.defaultManager removeItemAtURL:directory error:NULL];
+            return;
+        }
+        UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[file] applicationActivities:nil];
+        share.popoverPresentationController.sourceView = current.view;
+        share.popoverPresentationController.sourceRect = current.view.bounds;
+        share.completionWithItemsHandler = ^(UIActivityType type, BOOL completed, NSArray *items, NSError *error) {
+            [NSFileManager.defaultManager removeItemAtURL:directory error:NULL];
+        };
+        [current presentViewController:share animated:YES completion:nil];
+    });
+    return YES;
+}
+
+static NSString *offlineCommandVideoID(id command) {
+    for (NSString *name in @[@"videoId", @"videoID"]) {
+        SEL getter = NSSelectorFromString(name);
+        if (![command respondsToSelector:getter]) continue;
+        id value = ((id (*)(id, SEL))objc_msgSend)(command, getter);
+        if ([value isKindOfClass:NSString.class] && [value length] == 11) return value;
+    }
+    static NSRegularExpression *videoIdentifier;
+    static NSRegularExpression *packedIdentifier;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        videoIdentifier = [NSRegularExpression regularExpressionWithPattern:
+            @"\\bvideo_?[Ii]d:\\s*\"([A-Za-z0-9_-]{11})\"" options:0 error:NULL];
+        // An encoded endpoint may expose its video ID only in the protobuf dump.
+        packedIdentifier = [NSRegularExpression regularExpressionWithPattern:
+            @"\\\\n\\\\013([A-Za-z0-9_-]{11})" options:0 error:NULL];
+    });
+    NSString *description = [command description];
+    if (!description.length) return nil;
+    NSRange range = NSMakeRange(0, description.length);
+    NSTextCheckingResult *match = [videoIdentifier firstMatchInString:description options:0 range:range] ?:
+        [packedIdentifier firstMatchInString:description options:0 range:range];
+    return match ? [description substringWithRange:[match rangeAtIndex:1]] : nil;
+}
+
+static BOOL isWatchOfflineButton(id view) {
+    if (![view isKindOfClass:UIView.class]) return NO;
+    for (UIView *candidate = view; candidate; candidate = candidate.superview) {
+        if ([candidate.accessibilityIdentifier isEqualToString:@"id.ui.add_to.offline.button"]) return YES;
+    }
+    return NO;
+}
+
+static BOOL handleOfflineCommand(id command, id view, id sender) {
+    NSString *videoID = offlineCommandVideoID(command);
+    if (!videoID && (isWatchOfflineButton(view) || isWatchOfflineButton(sender))) {
+        videoID = watchDownloadPlayer.contentVideoID;
+    }
+    return downloadFromOfflineButton(videoID);
+}
+
+%hook YTOfflineVideoEndpointCommandHandlerImpl
+- (void)executeWithCommand:(id)command entry:(id)entry fromView:(id)view sender:(id)sender {
+    if (!handleOfflineCommand(command, view, sender)) %orig;
+}
+
+- (void)executeWithCommand:(id)command entry:(id)entry fromView:(id)view sender:(id)sender completionBlock:(id)completion {
+    if (!handleOfflineCommand(command, view, sender)) %orig;
+}
+%end
+
+%hook YTOfflineVideoEndpointCommandHandler
+- (void)executeWithCommand:(id)command entry:(id)entry fromView:(id)view sender:(id)sender {
+    if (!handleOfflineCommand(command, view, sender)) %orig;
+}
+%end
+
+static char offlineEventVideoIDKey;
+
+%hook YTOfflineButtonPressedResponderEvent
++ (instancetype)eventWithOfflineVideoID:(NSString *)videoID fromView:(UIView *)view firstResponder:(id)responder {
+    id event = %orig;
+    if (event && videoID) objc_setAssociatedObject(event, &offlineEventVideoIDKey, videoID, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    return event;
+}
+
+- (void)send {
+    if (!downloadFromOfflineButton(objc_getAssociatedObject(self, &offlineEventVideoIDKey))) %orig;
+}
+%end
+
 %hook YTPlayerViewController
+- (void)playbackController:(id)controller didActivateVideo:(id)video withPlaybackData:(id)data {
+    %orig;
+    trackWatchDownloadPlayer(self);
+}
+
 - (void)loadWithPlayerTransition:(id)arg1 playbackConfig:(id)arg2 {
     %orig;
+    trackWatchDownloadPlayer(self);
 
     if (ytlInt(@"wiFiQualityIndex") != 0 || ytlInt(@"cellQualityIndex") != 0) [self performSelector:@selector(autoQuality) withObject:nil afterDelay:1.0];
     if (ytlBool(@"autoFullscreen")) [self performSelector:@selector(autoFullscreen) withObject:nil afterDelay:0.75];
@@ -724,6 +844,7 @@ static void updateSponsorBlock(YTPlayerViewController *player, YTSingleVideoCont
 - (void)singleVideo:(YTSingleVideoController *)video currentVideoTimeDidChange:(YTSingleVideoTime *)time {
     %orig;
 
+    trackWatchDownloadPlayer(self);
     addEndTime(self, video, time);
     autoSkipShorts(self, video, time);
     updateSponsorBlock(self, video, time);
@@ -732,6 +853,7 @@ static void updateSponsorBlock(YTPlayerViewController *player, YTSingleVideoCont
 - (void)potentiallyMutatedSingleVideo:(YTSingleVideoController *)video currentVideoTimeDidChange:(YTSingleVideoTime *)time {
     %orig;
 
+    trackWatchDownloadPlayer(self);
     addEndTime(self, video, time);
     autoSkipShorts(self, video, time);
     updateSponsorBlock(self, video, time);
@@ -780,6 +902,11 @@ static void updateSponsorBlock(YTPlayerViewController *player, YTSingleVideoCont
 
 // Fit 'Play All' Buttons Text For Localizations
 %hook YTQTMButton
+- (NSString *)accessibilityLabel {
+    if ([self.accessibilityIdentifier isEqualToString:@"id.ui.add_to.offline.button"]) return LOC(@"SaveVideoFile");
+    return %orig;
+}
+
 - (UILabel *)titleLabel {
     UILabel *label = %orig;
 
@@ -1480,10 +1607,9 @@ BOOL isTabSelected = NO;
 - (void)layoutSubviews {
     %orig;
 
-    if ([self.panelIdentifier.identifierString isEqualToString:@"video-description-ep-identifier"] &&
-        self.headerView && ![self.headerView viewWithTag:999]) {
+    if (ytlBool(@"copyVideoInfo") && [self.panelIdentifier.identifierString isEqualToString:@"video-description-ep-identifier"]) {
         YTQTMButton *copyInfoButton = [%c(YTQTMButton) iconButton];
-        copyInfoButton.accessibilityLabel = LOC(@"VideoActions");
+        copyInfoButton.accessibilityLabel = LOC(@"CopyVideoInfo");
         [copyInfoButton setTag:999];
         [copyInfoButton enableNewTouchFeedback];
         [copyInfoButton setImage:YTImageNamed(@"yt_outline_copy_24pt") forState:UIControlStateNormal];
@@ -1491,14 +1617,16 @@ BOOL isTabSelected = NO;
         [copyInfoButton setTranslatesAutoresizingMaskIntoConstraints:false];
         [copyInfoButton addTarget:self action:@selector(didTapCopyInfoButton:) forControlEvents:UIControlEventTouchUpInside];
 
-        [self.headerView addSubview:copyInfoButton];
+        if (self.headerView && ![self.headerView viewWithTag:999]) {
+            [self.headerView addSubview:copyInfoButton];
 
-        [NSLayoutConstraint activateConstraints:@[
-            [copyInfoButton.trailingAnchor constraintEqualToAnchor:self.headerView.trailingAnchor constant:-48],
-            [copyInfoButton.centerYAnchor constraintEqualToAnchor:self.headerView.centerYAnchor],
-            [copyInfoButton.widthAnchor constraintEqualToConstant:40.0],
-            [copyInfoButton.heightAnchor constraintEqualToConstant:40.0],
-        ]];
+            [NSLayoutConstraint activateConstraints:@[
+                [copyInfoButton.trailingAnchor constraintEqualToAnchor:self.headerView.trailingAnchor constant:-48],
+                [copyInfoButton.centerYAnchor constraintEqualToAnchor:self.headerView.centerYAnchor],
+                [copyInfoButton.widthAnchor constraintEqualToConstant:40.0],
+                [copyInfoButton.heightAnchor constraintEqualToConstant:40.0],
+            ]];
+        }
     }
 }
 
@@ -1510,55 +1638,17 @@ BOOL isTabSelected = NO;
 
     YTDefaultSheetController *sheetController = [%c(YTDefaultSheetController) sheetControllerWithParentResponder:nil];
 
-    [sheetController addAction:[%c(YTActionSheetAction) actionWithTitle:LOC(@"SaveVideoFile") iconImage:[UIImage systemImageNamed:@"arrow.down.to.line"] style:0 handler:^{
-        [self ytlDownloadVideoFromPlayer:playerVC];
+    [sheetController addAction:[%c(YTActionSheetAction) actionWithTitle:LOC(@"CopyTitle") iconImage:YTImageNamed(@"yt_outline_text_box_24pt") style:0 handler:^ {
+        [UIPasteboard generalPasteboard].string = title;
+        [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"Copied") firstResponder:self.resizeDelegate] send];
     }]];
 
-    if (ytlBool(@"copyVideoInfo")) {
-        [sheetController addAction:[%c(YTActionSheetAction) actionWithTitle:LOC(@"CopyTitle") iconImage:YTImageNamed(@"yt_outline_text_box_24pt") style:0 handler:^{
-            [UIPasteboard generalPasteboard].string = title;
-            [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"Copied") firstResponder:self.resizeDelegate] send];
-        }]];
-
-        [sheetController addAction:[%c(YTActionSheetAction) actionWithTitle:LOC(@"CopyDescription") iconImage:YTImageNamed(@"yt_outline_message_bubble_right_24pt") style:0 handler:^{
-            [UIPasteboard generalPasteboard].string = shortDescription;
-            [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"Copied") firstResponder:self.resizeDelegate] send];
-        }]];
-    }
+    [sheetController addAction:[%c(YTActionSheetAction) actionWithTitle:LOC(@"CopyDescription") iconImage:YTImageNamed(@"yt_outline_message_bubble_right_24pt") style:0 handler:^ {
+        [UIPasteboard generalPasteboard].string = shortDescription;
+        [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"Copied") firstResponder:self.resizeDelegate] send];
+    }]];
 
     [sheetController presentFromViewController:self.resizeDelegate animated:YES completion:nil];
-}
-
-%new
-- (void)ytlDownloadVideoFromPlayer:(YTPlayerViewController *)player {
-    static BOOL downloadInProgress;
-    UIViewController *presenter = [%c(YTUIUtils) topViewControllerForPresenting];
-    if (downloadInProgress) {
-        [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"VideoDownloadInProgress") firstResponder:presenter] send];
-        return;
-    }
-    downloadInProgress = YES;
-    [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"VideoDownloadInProgress") firstResponder:presenter] send];
-    YTLDownloadVideo(player.playerResponse.playerData, player.contentVideoID, ^(NSURL *file) {
-        downloadInProgress = NO;
-        UIViewController *current = [%c(YTUIUtils) topViewControllerForPresenting];
-        if (!file) {
-            [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"VideoDownloadUnavailable") firstResponder:current] send];
-            return;
-        }
-        NSURL *directory = [file URLByDeletingLastPathComponent];
-        if (!current.view.window) {
-            [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
-            return;
-        }
-        UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[file] applicationActivities:nil];
-        share.popoverPresentationController.sourceView = current.view;
-        share.popoverPresentationController.sourceRect = current.view.bounds;
-        share.completionWithItemsHandler = ^(UIActivityType type, BOOL completed, NSArray *items, NSError *error) {
-            [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
-        };
-        [current presentViewController:share animated:YES completion:nil];
-    });
 }
 %end
 

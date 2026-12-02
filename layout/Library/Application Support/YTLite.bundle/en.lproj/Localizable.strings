@@ -3,7 +3,6 @@
 "RemoveAdsDesc" = "Removes in-app ads.";
 "SponsorBlock" = "SponsorBlock";
 "SponsorBlockDesc" = "Skips submitted sponsor segments. Sends the first four digits of the hashed video ID to SponsorBlock.";
-"VideoActions" = "Video actions";
 "SaveVideoFile" = "Download video";
 "VideoDownloadInProgress" = "Downloading video…";
 "VideoDownloadUnavailable" = "Could not download this video. Check your connection or try a video with an available MP4 stream.";

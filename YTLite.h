@@ -216,7 +216,6 @@ static inline NSUInteger ytlIndex(NSString *key, NSUInteger count, NSUInteger de
 @property (nonatomic, copy, readwrite) YTEngagementPanelIdentifier *panelIdentifier;
 @property (nonatomic, assign, readonly) YTEngagementPanelHeaderView *headerView;
 - (void)didTapCopyInfoButton:(UIButton *)sender;
-- (void)ytlDownloadVideoFromPlayer:(YTPlayerViewController *)player;
 @end
 
 @interface YTSegmentableInlinePlayerBarView : UIView
