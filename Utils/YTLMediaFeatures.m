@@ -139,17 +139,26 @@ static NSURL *YTLMediaURL(id value) {
     return url;
 }
 
-static void YTLCollectStreams(id formats, BOOL adaptive, NSMutableDictionary *URLs) {
+static os_log_t YTLDownloadLog(void);
+
+static void YTLCollectStreams(id formats, BOOL adaptive, NSMutableDictionary *URLs, NSMutableDictionary *diagnostics) {
     if (![formats isKindOfClass:NSArray.class]) return;
     for (id format in formats) {
+        diagnostics[@"formats"] = @([diagnostics[@"formats"] unsignedIntegerValue] + 1);
         id raw = YTLMediaObjectProperty(format, @selector(formatStream));
         id mime = YTLMediaObjectProperty(raw, @selector(mimeType)) ?: YTLMediaObjectProperty(format, @selector(mimeType));
         id quality = YTLMediaObjectProperty(format, @selector(qualityLabel)) ?: YTLMediaObjectProperty(raw, @selector(qualityLabel));
         NSArray *objects = raw && raw != format ? @[format, raw] : @[format];
         for (id object in objects) {
+            id directURL = YTLMediaObjectProperty(object, @selector(URL)) ?: YTLMediaObjectProperty(object, @selector(url));
+            if (directURL) diagnostics[@"url"] = @([diagnostics[@"url"] unsignedIntegerValue] + 1);
+            if (YTLMediaObjectProperty(object, @selector(signatureCipher)) || YTLMediaObjectProperty(object, @selector(cipher))) {
+                diagnostics[@"cipher"] = @([diagnostics[@"cipher"] unsignedIntegerValue] + 1);
+            }
             NSURL *url = YTLMediaURL(YTLMediaObjectProperty(object, @selector(URL))) ?:
                 YTLMediaURL(YTLMediaObjectProperty(object, @selector(url)));
             if (!url) continue;
+            diagnostics[@"validURL"] = @([diagnostics[@"validURL"] unsignedIntegerValue] + 1);
             NSString *mimeType = [mime isKindOfClass:NSString.class] ? mime : nil;
             if (!mimeType.length) {
                 for (NSURLQueryItem *parameter in [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO].queryItems) {
@@ -164,6 +173,7 @@ static void YTLCollectStreams(id formats, BOOL adaptive, NSMutableDictionary *UR
             if ([container isEqualToString:@"video/mp4"]) key = adaptive ? @"video" : @"muxed";
             if (adaptive && [container isEqualToString:@"audio/mp4"]) key = @"audio";
             if (!key) continue;
+            diagnostics[@"supported"] = @([diagnostics[@"supported"] unsignedIntegerValue] + 1);
             if (!URLs[key]) URLs[key] = [NSMutableDictionary dictionary];
             NSMutableDictionary *qualities = URLs[key];
             NSInteger height = [quality isKindOfClass:NSString.class] ? [quality integerValue] : 0;
@@ -174,13 +184,29 @@ static void YTLCollectStreams(id formats, BOOL adaptive, NSMutableDictionary *UR
 
 NSDictionary<NSString *, NSArray<NSURL *> *> *YTLDownloadStreamURLs(NSArray *sources) {
     NSMutableDictionary *URLs = [NSMutableDictionary dictionary];
+    NSMutableDictionary *diagnostics = [NSMutableDictionary dictionary];
     for (id source in sources) {
         id streaming = YTLMediaObjectProperty(source, @selector(streamingData));
         id raw = YTLMediaObjectProperty(streaming, @selector(streamingData)) ?: streaming;
-        YTLCollectStreams(YTLMediaObjectProperty(streaming, @selector(adaptiveStreams)), YES, URLs);
-        YTLCollectStreams(YTLMediaObjectProperty(raw, @selector(formatsArray)), NO, URLs);
-        YTLCollectStreams(YTLMediaObjectProperty(raw, @selector(adaptiveFormatsArray)), YES, URLs);
+        id adaptiveStreams = YTLMediaObjectProperty(streaming, @selector(adaptiveStreams));
+        id formats = YTLMediaObjectProperty(raw, @selector(formatsArray));
+        id adaptiveFormats = YTLMediaObjectProperty(raw, @selector(adaptiveFormatsArray));
+        os_log(YTLDownloadLog(), "Download diagnostics source streaming=%{public}d raw=%{public}d arrays=%{public}d/%{public}d/%{public}d counts=%{public}lu/%{public}lu/%{public}lu",
+               streaming != nil, raw != nil, [adaptiveStreams isKindOfClass:NSArray.class],
+               [formats isKindOfClass:NSArray.class], [adaptiveFormats isKindOfClass:NSArray.class],
+               (unsigned long)([adaptiveStreams isKindOfClass:NSArray.class] ? [adaptiveStreams count] : 0),
+               (unsigned long)([formats isKindOfClass:NSArray.class] ? [formats count] : 0),
+               (unsigned long)([adaptiveFormats isKindOfClass:NSArray.class] ? [adaptiveFormats count] : 0));
+        YTLCollectStreams(adaptiveStreams, YES, URLs, diagnostics);
+        YTLCollectStreams(formats, NO, URLs, diagnostics);
+        YTLCollectStreams(adaptiveFormats, YES, URLs, diagnostics);
     }
+    os_log(YTLDownloadLog(), "Download diagnostics formats=%{public}lu directURL=%{public}lu cipher=%{public}lu validURL=%{public}lu supported=%{public}lu",
+           (unsigned long)[diagnostics[@"formats"] unsignedIntegerValue],
+           (unsigned long)[diagnostics[@"url"] unsignedIntegerValue],
+           (unsigned long)[diagnostics[@"cipher"] unsignedIntegerValue],
+           (unsigned long)[diagnostics[@"validURL"] unsignedIntegerValue],
+           (unsigned long)[diagnostics[@"supported"] unsignedIntegerValue]);
     NSMutableDictionary *ranked = [NSMutableDictionary dictionary];
     [URLs enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSDictionary *qualities, BOOL *stop) {
         ranked[key] = [qualities keysSortedByValueUsingComparator:^NSComparisonResult(NSNumber *left, NSNumber *right) {
