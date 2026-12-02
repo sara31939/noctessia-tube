@@ -174,6 +174,7 @@ static NSString *GetCacheSize() {
         selectBlock:^BOOL (YTSettingsCell *cell, NSUInteger arg1) {
             NSArray <YTSettingsSectionItem *> *rows = @[
             [self switchWithTitle:@"RemoveAds" key:@"noAds"],
+            [self switchWithTitle:@"SponsorBlock" key:@"sponsorBlock"],
             [self switchWithTitle:@"BackgroundPlayback" key:@"backgroundPlayback"]
         ];
 

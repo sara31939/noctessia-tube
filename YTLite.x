@@ -1,4 +1,5 @@
 #import "YTLite.h"
+#import "Utils/YTLMediaFeatures.h"
 #import <objc/message.h>
 #import "../protobuf/objectivec/GPBDescriptor.h"
 
@@ -53,6 +54,12 @@ static UIImage *YTImageNamed(NSString *imageName) {
 - (void)decorateContext:(id)context serviceType:(long long)type { if (!ytlBool(@"noAds")) %orig; }
 %end
 
+static BOOL YTLIsPremiumOfferIdentifier(NSString *identifier) {
+    NSString *name = identifier.lowercaseString;
+    return [name containsString:@"premium_upsell"] || [name containsString:@"premium_promo"] ||
+        [name containsString:@"get_youtube_premium"];
+}
+
 static BOOL YTLIsAdElement(YTIElementRenderer *renderer) {
     if (renderer.hasCompatibilityOptions && renderer.compatibilityOptions.hasAdLoggingData) return YES;
 
@@ -104,15 +111,23 @@ static BOOL YTLIsAdEntry(id entry) {
     return [renderer isKindOfClass:%c(YTIElementRenderer)] && YTLIsAdElement(renderer);
 }
 
+static BOOL YTLIsPremiumOfferEntry(id entry) {
+    id renderer = [entry isKindOfClass:%c(YTIElementRenderer)] ? entry :
+        ([entry respondsToSelector:@selector(elementRenderer)] ? [entry elementRenderer] : nil);
+    // Use the renderer's template name, rather than visible text from the whole feed item.
+    NSString *name = [renderer description];
+    return name.length <= 96 && YTLIsPremiumOfferIdentifier(name);
+}
+
 static NSIndexSet *YTLAdEntryIndexes(NSArray *entries) {
     return [entries indexesOfObjectsPassingTest:^BOOL(id entry, NSUInteger index, BOOL *stop) {
-        return YTLIsAdEntry(entry);
+        return YTLIsPremiumOfferEntry(entry) || (ytlBool(@"noAds") && YTLIsAdEntry(entry));
     }];
 }
 
 %hook YTSectionListViewController
 - (void)loadWithModel:(YTISectionListRenderer *)model {
-    if (!ytlBool(@"noAds") || ![model respondsToSelector:@selector(contentsArray)]) {
+    if (![model respondsToSelector:@selector(contentsArray)]) {
         %orig;
         return;
     }
@@ -122,7 +137,7 @@ static NSIndexSet *YTLAdEntryIndexes(NSArray *entries) {
     YTISectionListRenderer *filteredModel = nil;
     for (NSUInteger index = 0; index < sections.count; index++) {
         YTISectionListSupportedRenderers *section = sections[index];
-        if (YTLIsAdEntry(section)) {
+        if (YTLIsPremiumOfferEntry(section) || (ytlBool(@"noAds") && YTLIsAdEntry(section))) {
             [adSections addIndex:index];
             continue;
         }
@@ -237,6 +252,12 @@ static id YTLFilterReelModel(id model) {
 - (BOOL)canShowThrottledPromo { return NO; }
 - (BOOL)canShowThrottledPromoWithFrequencyCap:(id)arg1 { return NO; }
 - (BOOL)canShowThrottledPromoWithFrequencyCaps:(id)arg1 { return NO; }
+%end
+
+%hook YTPromoThrottleControllerImpl
+- (BOOL)canShowThrottledPromo { return NO; }
+- (BOOL)canShowThrottledPromoWithFrequencyCap:(id)cap { return NO; }
+- (BOOL)canShowThrottledPromoWithFrequencyCaps:(id)caps { return NO; }
 %end
 
 %hook YTIShowFullscreenInterstitialCommand
@@ -577,6 +598,18 @@ void autoSkipShorts(YTPlayerViewController *self, YTSingleVideoController *video
     }
 }
 
+static void updateSponsorBlock(YTPlayerViewController *player, YTSingleVideoController *video, YTSingleVideoTime *time) {
+    if (!ytlBool(@"sponsorBlock") || ![player respondsToSelector:@selector(seekToTime:)]) return;
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ updateSponsorBlock(player, video, time); });
+        return;
+    }
+    if (video != player.activeVideo || ([player respondsToSelector:@selector(isPlayingAd)] && player.isPlayingAd)) return;
+    YTLSkipSponsorSegment(player, player.contentVideoID, time.time, video.totalMediaTime, ^(NSTimeInterval position) {
+        [player seekToTime:position];
+    });
+}
+
 %hook YTPlayerViewController
 - (void)loadWithPlayerTransition:(id)arg1 playbackConfig:(id)arg2 {
     %orig;
@@ -693,6 +726,7 @@ void autoSkipShorts(YTPlayerViewController *self, YTSingleVideoController *video
 
     addEndTime(self, video, time);
     autoSkipShorts(self, video, time);
+    updateSponsorBlock(self, video, time);
 }
 
 - (void)potentiallyMutatedSingleVideo:(YTSingleVideoController *)video currentVideoTimeDidChange:(YTSingleVideoTime *)time {
@@ -700,6 +734,7 @@ void autoSkipShorts(YTPlayerViewController *self, YTSingleVideoController *video
 
     addEndTime(self, video, time);
     autoSkipShorts(self, video, time);
+    updateSponsorBlock(self, video, time);
 }
 %end
 
@@ -835,7 +870,12 @@ static BOOL findCell(ASNodeController *nodeController, NSArray <NSString *> *ide
 
 static BOOL shouldHideFeedNode(ASCellNode *node) {
     NSString *identifier = node.accessibilityIdentifier;
-    return [identifier isEqualToString:@"statement_banner.view"] ||
+    NSString *label = node.accessibilityLabel;
+    return YTLIsPremiumOfferIdentifier(identifier) ||
+        [label isEqualToString:@"Get YouTube Premium"] ||
+        [label isEqualToString:@"YouTube Premium に登録"] ||
+        [label isEqualToString:@"YouTube Premium に加入"] ||
+        [identifier isEqualToString:@"statement_banner.view"] ||
         (ytlBool(@"hideShorts") && ([identifier isEqualToString:@"eml.shorts-grid"] ||
                                   [identifier isEqualToString:@"eml.shorts-shelf"]));
 }
@@ -1440,9 +1480,10 @@ BOOL isTabSelected = NO;
 - (void)layoutSubviews {
     %orig;
 
-    if (ytlBool(@"copyVideoInfo") && [self.panelIdentifier.identifierString isEqualToString:@"video-description-ep-identifier"]) {
+    if ([self.panelIdentifier.identifierString isEqualToString:@"video-description-ep-identifier"] &&
+        self.headerView && ![self.headerView viewWithTag:999]) {
         YTQTMButton *copyInfoButton = [%c(YTQTMButton) iconButton];
-        copyInfoButton.accessibilityLabel = LOC(@"CopyVideoInfo");
+        copyInfoButton.accessibilityLabel = LOC(@"VideoActions");
         [copyInfoButton setTag:999];
         [copyInfoButton enableNewTouchFeedback];
         [copyInfoButton setImage:YTImageNamed(@"yt_outline_copy_24pt") forState:UIControlStateNormal];
@@ -1450,16 +1491,14 @@ BOOL isTabSelected = NO;
         [copyInfoButton setTranslatesAutoresizingMaskIntoConstraints:false];
         [copyInfoButton addTarget:self action:@selector(didTapCopyInfoButton:) forControlEvents:UIControlEventTouchUpInside];
 
-        if (self.headerView && ![self.headerView viewWithTag:999]) {
-            [self.headerView addSubview:copyInfoButton];
+        [self.headerView addSubview:copyInfoButton];
 
-            [NSLayoutConstraint activateConstraints:@[
-                [copyInfoButton.trailingAnchor constraintEqualToAnchor:self.headerView.trailingAnchor constant:-48],
-                [copyInfoButton.centerYAnchor constraintEqualToAnchor:self.headerView.centerYAnchor],
-                [copyInfoButton.widthAnchor constraintEqualToConstant:40.0],
-                [copyInfoButton.heightAnchor constraintEqualToConstant:40.0],
-            ]];
-        }
+        [NSLayoutConstraint activateConstraints:@[
+            [copyInfoButton.trailingAnchor constraintEqualToAnchor:self.headerView.trailingAnchor constant:-48],
+            [copyInfoButton.centerYAnchor constraintEqualToAnchor:self.headerView.centerYAnchor],
+            [copyInfoButton.widthAnchor constraintEqualToConstant:40.0],
+            [copyInfoButton.heightAnchor constraintEqualToConstant:40.0],
+        ]];
     }
 }
 
@@ -1471,17 +1510,55 @@ BOOL isTabSelected = NO;
 
     YTDefaultSheetController *sheetController = [%c(YTDefaultSheetController) sheetControllerWithParentResponder:nil];
 
-    [sheetController addAction:[%c(YTActionSheetAction) actionWithTitle:LOC(@"CopyTitle") iconImage:YTImageNamed(@"yt_outline_text_box_24pt") style:0 handler:^ {
-        [UIPasteboard generalPasteboard].string = title;
-        [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"Copied") firstResponder:self.resizeDelegate] send];
+    [sheetController addAction:[%c(YTActionSheetAction) actionWithTitle:LOC(@"SaveVideoFile") iconImage:[UIImage systemImageNamed:@"arrow.down.to.line"] style:0 handler:^{
+        [self ytlDownloadVideoFromPlayer:playerVC];
     }]];
 
-    [sheetController addAction:[%c(YTActionSheetAction) actionWithTitle:LOC(@"CopyDescription") iconImage:YTImageNamed(@"yt_outline_message_bubble_right_24pt") style:0 handler:^ {
-        [UIPasteboard generalPasteboard].string = shortDescription;
-        [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"Copied") firstResponder:self.resizeDelegate] send];
-    }]];
+    if (ytlBool(@"copyVideoInfo")) {
+        [sheetController addAction:[%c(YTActionSheetAction) actionWithTitle:LOC(@"CopyTitle") iconImage:YTImageNamed(@"yt_outline_text_box_24pt") style:0 handler:^{
+            [UIPasteboard generalPasteboard].string = title;
+            [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"Copied") firstResponder:self.resizeDelegate] send];
+        }]];
+
+        [sheetController addAction:[%c(YTActionSheetAction) actionWithTitle:LOC(@"CopyDescription") iconImage:YTImageNamed(@"yt_outline_message_bubble_right_24pt") style:0 handler:^{
+            [UIPasteboard generalPasteboard].string = shortDescription;
+            [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"Copied") firstResponder:self.resizeDelegate] send];
+        }]];
+    }
 
     [sheetController presentFromViewController:self.resizeDelegate animated:YES completion:nil];
+}
+
+%new
+- (void)ytlDownloadVideoFromPlayer:(YTPlayerViewController *)player {
+    static BOOL downloadInProgress;
+    UIViewController *presenter = [%c(YTUIUtils) topViewControllerForPresenting];
+    if (downloadInProgress) {
+        [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"VideoDownloadInProgress") firstResponder:presenter] send];
+        return;
+    }
+    downloadInProgress = YES;
+    [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"VideoDownloadInProgress") firstResponder:presenter] send];
+    YTLDownloadVideo(player.playerResponse.playerData, player.contentVideoID, ^(NSURL *file) {
+        downloadInProgress = NO;
+        UIViewController *current = [%c(YTUIUtils) topViewControllerForPresenting];
+        if (!file) {
+            [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"VideoDownloadUnavailable") firstResponder:current] send];
+            return;
+        }
+        NSURL *directory = [file URLByDeletingLastPathComponent];
+        if (!current.view.window) {
+            [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
+            return;
+        }
+        UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[file] applicationActivities:nil];
+        share.popoverPresentationController.sourceView = current.view;
+        share.popoverPresentationController.sourceRect = current.view.bounds;
+        share.completionWithItemsHandler = ^(UIActivityType type, BOOL completed, NSArray *items, NSError *error) {
+            [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
+        };
+        [current presentViewController:share animated:YES completion:nil];
+    });
 }
 %end
 

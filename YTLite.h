@@ -140,6 +140,8 @@ static inline NSUInteger ytlIndex(NSString *key, NSUInteger count, NSUInteger de
 @property (nonatomic, weak, readwrite) UIViewController *parentViewController;
 @property (nonatomic, weak, readwrite) UIViewController *UIDelegate;
 @property (nonatomic, readonly) NSString *contentVideoID;
+- (BOOL)isPlayingAd;
+- (void)seekToTime:(CGFloat)time;
 - (void)setActiveCaptionTrack:(id)track;
 - (void)setPlaybackRate:(CGFloat)rate;
 - (void)shortsToRegular;
@@ -214,6 +216,7 @@ static inline NSUInteger ytlIndex(NSString *key, NSUInteger count, NSUInteger de
 @property (nonatomic, copy, readwrite) YTEngagementPanelIdentifier *panelIdentifier;
 @property (nonatomic, assign, readonly) YTEngagementPanelHeaderView *headerView;
 - (void)didTapCopyInfoButton:(UIButton *)sender;
+- (void)ytlDownloadVideoFromPlayer:(YTPlayerViewController *)player;
 @end
 
 @interface YTSegmentableInlinePlayerBarView : UIView
