@@ -13,23 +13,27 @@ static UIImage *YTImageNamed(NSString *imageName) {
 
 static char watchPlaybackResponseKey;
 
-static id watchResponseDataForVideo(YTPlayerViewController *player, NSString *videoID, BOOL needsStream) {
-    if (videoID.length == 0) return nil;
+static NSArray *watchResponseSourcesForVideo(YTPlayerViewController *player, NSString *videoID) {
+    if (!player || videoID.length == 0) return @[];
     id overlay = player.activeVideoPlayerOverlay;
+    id playback = YTLMediaObjectProperty(player, @selector(contentPlaybackData));
+    id active = YTLMediaObjectProperty(player.activeVideo, @selector(singleVideo));
+    id activePlayback = YTLMediaObjectProperty(active, @selector(playbackData));
     id responses[] = {
+        YTLMediaObjectProperty(player, @selector(contentPlayerResponse)),
+        YTLMediaObjectProperty(playback, @selector(playerResponse)),
+        YTLMediaObjectProperty(playback, @selector(video)),
         overlay ? objc_getAssociatedObject(overlay, &watchPlaybackResponseKey) : nil,
         objc_getAssociatedObject(player, &watchPlaybackResponseKey),
+        YTLMediaObjectProperty(activePlayback, @selector(playerResponse)),
+        YTLMediaObjectProperty(activePlayback, @selector(video)),
         YTLMediaObjectProperty(player, @selector(playerResponse))
     };
+    NSMutableArray *availableResponses = [NSMutableArray array];
     for (NSUInteger index = 0; index < sizeof(responses) / sizeof(responses[0]); index++) {
-        id response = responses[index];
-        id data = YTLMediaObjectProperty(response, @selector(playerData)) ?: response;
-        id details = YTLMediaObjectProperty(data, @selector(videoDetails));
-        id responseVideoID = YTLMediaObjectProperty(details, @selector(videoId)) ?:
-            YTLMediaObjectProperty(details, @selector(videoID));
-        if ([videoID isEqual:responseVideoID] && (!needsStream || YTLMediaObjectProperty(data, @selector(streamingData)))) return data;
+        if (responses[index]) [availableResponses addObject:responses[index]];
     }
-    return nil;
+    return YTLPlaybackSourcesForVideo(availableResponses, videoID);
 }
 
 // YouTube-X (https://github.com/PoomSmart/YouTube-X/)
@@ -651,11 +655,14 @@ static BOOL downloadFromOfflineButton(NSString *videoID) {
     if (downloadInProgress) return YES;
 
     downloadInProgress = YES;
-    YTLDownloadVideo(watchResponseDataForVideo(player, videoID, YES), videoID, ^(NSURL *file) {
+    YTLDownloadVideo(watchResponseSourcesForVideo(player, videoID), videoID, ^(NSURL *file, YTLVideoDownloadStatus status) {
         downloadInProgress = NO;
         UIViewController *current = [%c(YTUIUtils) topViewControllerForPresenting];
         if (!file) {
-            [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"VideoDownloadUnavailable") firstResponder:current] send];
+            NSString *key = @"VideoDownloadUnavailable";
+            if (status == YTLVideoDownloadNoPlaybackData) key = @"VideoDownloadNoPlaybackData";
+            if (status == YTLVideoDownloadNoStreams) key = @"VideoDownloadNoStreams";
+            [[%c(YTToastResponderEvent) eventWithMessage:LOC(key) firstResponder:current] send];
             return;
         }
         NSURL *directory = file.URLByDeletingLastPathComponent;
@@ -744,9 +751,15 @@ static char offlineEventVideoIDKey;
 %end
 
 %hook YTPlayerViewController
+- (void)playbackControllerDidActivateVideo:(id)controller withPlayerResponse:(id)response {
+    if (response) objc_setAssociatedObject(self, &watchPlaybackResponseKey, response, OBJC_ASSOCIATION_RETAIN);
+    %orig;
+    trackWatchDownloadPlayer(self);
+}
+
 - (void)playbackController:(id)controller didActivateVideo:(id)video withPlaybackData:(id)data {
     id response = YTLMediaObjectProperty(data, @selector(playerResponse));
-    objc_setAssociatedObject(self, &watchPlaybackResponseKey, response, OBJC_ASSOCIATION_RETAIN);
+    if (response) objc_setAssociatedObject(self, &watchPlaybackResponseKey, response, OBJC_ASSOCIATION_RETAIN);
     %orig;
     trackWatchDownloadPlayer(self);
 }
@@ -1659,7 +1672,7 @@ BOOL isTabSelected = NO;
 %new
 - (void)didTapCopyInfoButton:(UIButton *)sender {
     YTPlayerViewController *playerVC = self.resizeDelegate.parentViewController.parentViewController.parentViewController.playerViewController;
-    id data = watchResponseDataForVideo(playerVC, playerVC.contentVideoID, NO);
+    id data = [watchResponseSourcesForVideo(playerVC, playerVC.contentVideoID) firstObject];
     id details = YTLMediaObjectProperty(data, @selector(videoDetails));
     NSString *title = YTLMediaObjectProperty(details, @selector(title));
     NSString *shortDescription = YTLMediaObjectProperty(details, @selector(shortDescription));

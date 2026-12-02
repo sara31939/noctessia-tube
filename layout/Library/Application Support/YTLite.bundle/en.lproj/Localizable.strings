@@ -5,7 +5,9 @@
 "SponsorBlockDesc" = "Skips submitted sponsor segments. Sends the first four digits of the hashed video ID to SponsorBlock.";
 "SaveVideoFile" = "Download video";
 "VideoDownloadInProgress" = "Downloading video…";
-"VideoDownloadUnavailable" = "Could not download this video. Check your connection or try a video with an available MP4 stream.";
+"VideoDownloadUnavailable" = "Could not transfer the video or save it as an MP4 file.";
+"VideoDownloadNoPlaybackData" = "Could not find this video's playback data. Reopen the video and try again.";
+"VideoDownloadNoStreams" = "This video does not offer a directly downloadable MP4 stream.";
 "BackgroundPlayback" = "Background playback";
 "BackgroundPlaybackDesc" = "Enables background playback.";
 
