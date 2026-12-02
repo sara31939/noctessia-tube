@@ -96,14 +96,23 @@ void YTLSkipSponsorSegment(id player, NSString *videoID, NSTimeInterval time,
     }
 }
 
-static id YTLStreamValue(id object, SEL selector) {
-    if (![object respondsToSelector:selector]) return nil;
-    return ((id (*)(id, SEL))objc_msgSend)(object, selector);
+id YTLMediaObjectProperty(id object, SEL getter) {
+    @try {
+        if (![object respondsToSelector:getter]) return nil;
+        Method method = class_getInstanceMethod(object_getClass(object), getter);
+        if (!method || method_getNumberOfArguments(method) != 2) return nil;
+        char returnType[8] = {0};
+        method_getReturnType(method, returnType, sizeof(returnType));
+        if (returnType[0] != '@') return nil;
+        return ((id (*)(id, SEL))objc_msgSend)(object, getter);
+    } @catch (__unused NSException *exception) {
+        return nil;
+    }
 }
 
 static NSURL *YTLDirectStreamURL(id format) {
-    id value = YTLStreamValue(format, @selector(URL));
-    if (!value) value = YTLStreamValue(format, @selector(url));
+    id value = YTLMediaObjectProperty(format, @selector(URL));
+    if (!value) value = YTLMediaObjectProperty(format, @selector(url));
     NSURL *url = [value isKindOfClass:NSString.class] ? [NSURL URLWithString:value] : value;
     if (![url isKindOfClass:NSURL.class]) return nil;
     NSString *host = url.host.lowercaseString;
@@ -117,13 +126,13 @@ static NSURL *YTLSelectStream(id formats, NSString *mediaType) {
     NSURL *bestURL = nil;
     NSInteger bestHeight = -1;
     for (id format in formats) {
-        NSString *mimeType = YTLStreamValue(format, @selector(mimeType));
+        NSString *mimeType = YTLMediaObjectProperty(format, @selector(mimeType));
         if (![mimeType isKindOfClass:NSString.class] || ![mimeType hasPrefix:mediaType]) continue;
         if ([mediaType isEqualToString:@"video/mp4"] && ![mimeType containsString:@"avc1"]) continue;
         if ([mediaType isEqualToString:@"audio/mp4"] && ![mimeType containsString:@"mp4a"]) continue;
         NSURL *url = YTLDirectStreamURL(format);
         if (!url) continue;
-        NSString *quality = YTLStreamValue(format, @selector(qualityLabel));
+        NSString *quality = YTLMediaObjectProperty(format, @selector(qualityLabel));
         NSInteger height = [quality isKindOfClass:NSString.class] ? quality.integerValue : 0;
         if (height > bestHeight) {
             bestURL = url;
@@ -137,7 +146,8 @@ static void YTLFetchStream(NSURL *url, NSURL *destination, dispatch_group_t grou
     dispatch_group_enter(group);
     [[NSURLSession.sharedSession downloadTaskWithURL:url completionHandler:
         ^(NSURL *location, NSURLResponse *response, NSError *error) {
-            if (!error && location && [(NSHTTPURLResponse *)response statusCode] == 200) {
+            if (!error && location && [response isKindOfClass:NSHTTPURLResponse.class] &&
+                [(NSHTTPURLResponse *)response statusCode] == 200) {
                 [NSFileManager.defaultManager moveItemAtURL:location toURL:destination error:NULL];
             }
             dispatch_group_leave(group);
@@ -156,9 +166,9 @@ static BOOL YTLInsertTrack(AVMutableComposition *composition, NSURL *file, AVMed
 }
 
 void YTLDownloadVideo(id playerData, NSString *videoID, void (^completion)(NSURL *file)) {
-    id streaming = YTLStreamValue(playerData, @selector(streamingData));
-    NSURL *muxed = YTLSelectStream(YTLStreamValue(streaming, @selector(formatsArray)), @"video/mp4");
-    id adaptive = YTLStreamValue(streaming, @selector(adaptiveFormatsArray));
+    id streaming = YTLMediaObjectProperty(playerData, @selector(streamingData));
+    NSURL *muxed = YTLSelectStream(YTLMediaObjectProperty(streaming, @selector(formatsArray)), @"video/mp4");
+    id adaptive = YTLMediaObjectProperty(streaming, @selector(adaptiveFormatsArray));
     NSURL *video = muxed ?: YTLSelectStream(adaptive, @"video/mp4");
     NSURL *audio = muxed ? nil : YTLSelectStream(adaptive, @"audio/mp4");
     if (!video || (!muxed && !audio)) {
@@ -185,6 +195,10 @@ void YTLDownloadVideo(id playerData, NSString *videoID, void (^completion)(NSURL
     YTLFetchStream(video, videoFile, downloads);
     if (audio) YTLFetchStream(audio, audioFile, downloads);
     dispatch_group_notify(downloads, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        if (![manager fileExistsAtPath:videoFile.path] || (audio && ![manager fileExistsAtPath:audioFile.path])) {
+            finish(NO);
+            return;
+        }
         if (muxed) {
             AVURLAsset *asset = [AVURLAsset URLAssetWithURL:output options:nil];
             finish(!asset.hasProtectedContent && [asset tracksWithMediaType:AVMediaTypeVideo].count > 0 &&

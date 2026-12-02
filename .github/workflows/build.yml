@@ -74,6 +74,13 @@ jobs:
           git clone --quiet --no-checkout --filter=blob:none https://github.com/PoomSmart/YouTubeHeader.git "$THEOS/include/YouTubeHeader"
           git -C "$THEOS/include/YouTubeHeader" checkout --quiet 1e6aa2cf7c6840e3c66e0ab42844f0f4ae800795
 
+      - name: Test download playback data compatibility
+        run: |
+          xcrun clang -fobjc-arc -framework Foundation -framework AVFoundation -framework CoreMedia \
+            source/scripts/test-media-properties.m source/Utils/YTLMediaFeatures.m \
+            -o "$RUNNER_TEMP/test-media-properties"
+          "$RUNNER_TEMP/test-media-properties"
+
       - name: Compile this repository's source
         run: |
           make -C source package DEBUG=0 FINALPACKAGE=1

@@ -11,6 +11,27 @@ static UIImage *YTImageNamed(NSString *imageName) {
     return [UIImage imageNamed:imageName inBundle:[NSBundle mainBundle] compatibleWithTraitCollection:nil];
 }
 
+static char watchPlaybackResponseKey;
+
+static id watchResponseDataForVideo(YTPlayerViewController *player, NSString *videoID, BOOL needsStream) {
+    if (videoID.length == 0) return nil;
+    id overlay = player.activeVideoPlayerOverlay;
+    id responses[] = {
+        overlay ? objc_getAssociatedObject(overlay, &watchPlaybackResponseKey) : nil,
+        objc_getAssociatedObject(player, &watchPlaybackResponseKey),
+        YTLMediaObjectProperty(player, @selector(playerResponse))
+    };
+    for (NSUInteger index = 0; index < sizeof(responses) / sizeof(responses[0]); index++) {
+        id response = responses[index];
+        id data = YTLMediaObjectProperty(response, @selector(playerData)) ?: response;
+        id details = YTLMediaObjectProperty(data, @selector(videoDetails));
+        id responseVideoID = YTLMediaObjectProperty(details, @selector(videoId)) ?:
+            YTLMediaObjectProperty(details, @selector(videoID));
+        if ([videoID isEqual:responseVideoID] && (!needsStream || YTLMediaObjectProperty(data, @selector(streamingData)))) return data;
+    }
+    return nil;
+}
+
 // YouTube-X (https://github.com/PoomSmart/YouTube-X/)
 // Background Playback
 %hook YTIPlayabilityStatus
@@ -630,7 +651,7 @@ static BOOL downloadFromOfflineButton(NSString *videoID) {
     if (downloadInProgress) return YES;
 
     downloadInProgress = YES;
-    YTLDownloadVideo(player.playerResponse.playerData, videoID, ^(NSURL *file) {
+    YTLDownloadVideo(watchResponseDataForVideo(player, videoID, YES), videoID, ^(NSURL *file) {
         downloadInProgress = NO;
         UIViewController *current = [%c(YTUIUtils) topViewControllerForPresenting];
         if (!file) {
@@ -655,9 +676,7 @@ static BOOL downloadFromOfflineButton(NSString *videoID) {
 
 static NSString *offlineCommandVideoID(id command) {
     for (NSString *name in @[@"videoId", @"videoID"]) {
-        SEL getter = NSSelectorFromString(name);
-        if (![command respondsToSelector:getter]) continue;
-        id value = ((id (*)(id, SEL))objc_msgSend)(command, getter);
+        id value = YTLMediaObjectProperty(command, NSSelectorFromString(name));
         if ([value isKindOfClass:NSString.class] && [value length] == 11) return value;
     }
     static NSRegularExpression *videoIdentifier;
@@ -670,7 +689,7 @@ static NSString *offlineCommandVideoID(id command) {
         packedIdentifier = [NSRegularExpression regularExpressionWithPattern:
             @"\\\\n\\\\013([A-Za-z0-9_-]{11})" options:0 error:NULL];
     });
-    NSString *description = [command description];
+    NSString *description = YTLMediaObjectProperty(command, @selector(description));
     if (!description.length) return nil;
     NSRange range = NSMakeRange(0, description.length);
     NSTextCheckingResult *match = [videoIdentifier firstMatchInString:description options:0 range:range] ?:
@@ -726,6 +745,8 @@ static char offlineEventVideoIDKey;
 
 %hook YTPlayerViewController
 - (void)playbackController:(id)controller didActivateVideo:(id)video withPlaybackData:(id)data {
+    id response = YTLMediaObjectProperty(data, @selector(playerResponse));
+    objc_setAssociatedObject(self, &watchPlaybackResponseKey, response, OBJC_ASSOCIATION_RETAIN);
     %orig;
     trackWatchDownloadPlayer(self);
 }
@@ -880,6 +901,11 @@ static char offlineEventVideoIDKey;
 %end
 
 %hook YTMainAppVideoPlayerOverlayViewController
+- (void)setPlayerResponse:(id)response CPN:(id)cpn {
+    objc_setAssociatedObject(self, &watchPlaybackResponseKey, response, OBJC_ASSOCIATION_RETAIN);
+    %orig;
+}
+
 // Disable Double Tap To Seek
 - (BOOL)allowDoubleTapToSeekGestureRecognizer { return ytlBool(@"noDoubleTapToSeek") ? NO : %orig; }
 
@@ -1633,8 +1659,11 @@ BOOL isTabSelected = NO;
 %new
 - (void)didTapCopyInfoButton:(UIButton *)sender {
     YTPlayerViewController *playerVC = self.resizeDelegate.parentViewController.parentViewController.parentViewController.playerViewController;
-    NSString *title = playerVC.playerResponse.playerData.videoDetails.title;
-    NSString *shortDescription = playerVC.playerResponse.playerData.videoDetails.shortDescription;
+    id data = watchResponseDataForVideo(playerVC, playerVC.contentVideoID, NO);
+    id details = YTLMediaObjectProperty(data, @selector(videoDetails));
+    NSString *title = YTLMediaObjectProperty(details, @selector(title));
+    NSString *shortDescription = YTLMediaObjectProperty(details, @selector(shortDescription));
+    if (!title && !shortDescription) return;
 
     YTDefaultSheetController *sheetController = [%c(YTDefaultSheetController) sheetControllerWithParentResponder:nil];
 
