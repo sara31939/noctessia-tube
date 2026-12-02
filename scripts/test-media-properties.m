@@ -39,12 +39,12 @@ static void testPlaybackStreams(void) {
     NSString *videoID = @"dQw4w9WgXcQ";
     TestPlaybackSource *videoFormat = [TestPlaybackSource new];
     videoFormat.mimeType = @"video/mp4; codecs=\"hvc1\"";
+    videoFormat.URL = @"https://r2.googlevideo.com/videoplayback?itag=137";
     TestPlaybackSource *resolvedVideo = [TestPlaybackSource new];
     resolvedVideo.formatStream = videoFormat;
     resolvedVideo.URL = @"https://r1.googlevideo.com/videoplayback?itag=137";
     TestPlaybackSource *audioFormat = [TestPlaybackSource new];
-    audioFormat.mimeType = @"audio/mp4";
-    audioFormat.URL = @"https://r1.googlevideo.com/videoplayback?itag=140";
+    audioFormat.URL = @"https://r1.googlevideo.com/videoplayback?itag=140&mime=audio%2Fmp4";
     TestPlaybackSource *untrustedMuxed = [TestPlaybackSource new];
     untrustedMuxed.mimeType = @"video/mp4";
     untrustedMuxed.URL = @"https://googlevideo.com.example.com/video.mp4";
@@ -63,9 +63,10 @@ static void testPlaybackStreams(void) {
 
     NSArray *sources = YTLPlaybackSourcesForVideo(@[stale, wrapper, wrapper], videoID);
     NSCAssert(([sources isEqual:@[matching, wrapper]]), @"Keep the matching native wrapper and data only once");
-    NSDictionary *streams = YTLDownloadStreamURLs(sources);
-    NSCAssert([streams[@"video"] isEqual:[NSURL URLWithString:resolvedVideo.URL]], @"Use the resolved native video URL");
-    NSCAssert([streams[@"audio"] isEqual:[NSURL URLWithString:audioFormat.URL]], @"Accept MP4 audio without a codec suffix");
+    NSDictionary<NSString *, NSArray<NSURL *> *> *streams = YTLDownloadStreamURLs(sources);
+    NSArray *expectedVideo = @[[NSURL URLWithString:resolvedVideo.URL], [NSURL URLWithString:videoFormat.URL]];
+    NSCAssert([streams[@"video"] isEqual:expectedVideo], @"Keep the resolved video and its direct fallback in order");
+    NSCAssert([streams[@"audio"].firstObject isEqual:[NSURL URLWithString:audioFormat.URL]], @"Accept MP4 audio identified in the URL");
     NSCAssert(!streams[@"muxed"], @"Ignore URLs outside the media host");
     YTLDownloadVideo(@[matching], videoID, ^(NSURL *file, YTLVideoDownloadStatus status) {
         NSCAssert(!file && status == YTLVideoDownloadNoStreams, @"Report missing MP4 streams separately");
