@@ -63,6 +63,14 @@ jobs:
           sparse-checkout: objectivec
           persist-credentials: false
 
+      - uses: actions/checkout@v6
+        with:
+          repository: asdfzxcvbn/pyzule-rw
+          ref: 740d3716dcd98c20c000f12cdb88f1f0b2a533a4
+          path: cyan-runtime
+          sparse-checkout: cyan/extras/CydiaSubstrate.framework
+          persist-credentials: false
+
       - name: Set up the iOS toolchain
         run: |
           brew install make ldid dpkg
@@ -96,6 +104,12 @@ jobs:
           git clone --quiet --depth 1 https://github.com/PoomSmart/PSHeader.git "$THEOS/include/PSHeader"
           cp -R "$THEOS/include/YouTubeHeader" "$THEOS/include/YTHeaders"
           bash source/scripts/build-integrations.sh output
+
+      - name: Package the on-device IPA builder
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 python3 source/scripts/test_build_ios.py
+          bash source/scripts/package-ios-builder.sh output/ytlite.deb \
+            cyan-runtime/cyan/extras/CydiaSubstrate.framework output/NoctessiaTube-iOS-builder.zip
 
       - name: Install Cyan packaging tools
         if: ${{ inputs.format == 'cyan' }}
@@ -134,5 +148,6 @@ jobs:
             output/*.deb
             output/YTLite.cyan
             output/YTLite-TrollFools.zip
+            output/NoctessiaTube-iOS-builder.zip
             output/LICENSE*
           if-no-files-found: error

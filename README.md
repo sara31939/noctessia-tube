@@ -10,6 +10,19 @@
 
 ## ビルド
 
+### iPhone で IPA を作って SideStore で入れる
+
+1. App Store から [a-Shell](https://apps.apple.com/app/a-shell/id1473805438) を入れます。
+2. [GitHub Actions](https://github.com/sara31939/noctessia-tube/actions/workflows/build.yml) の成功した実行から **noctessia-tube-packages** をダウンロードし、「ファイル」で中の **NoctessiaTube-iOS-builder.zip** も展開します。
+3. 手元にある組み込み前の IPA を **NoctessiaTube-iOS** フォルダにコピーし、コピーを `base.ipa` と名前を変更します。
+4. a-Shell で `pickFolder` を実行して **NoctessiaTube-iOS** を選び、次のコマンドを実行します。
+
+```sh
+python3 build_ios.py base.ipa NoctessiaTube.ipa
+```
+
+作成した `NoctessiaTube.ipa` を SideStore の **My Apps → ＋** から開き、署名してインストールします。組み込み処理は iPhone 上で行います。ベース IPA は暗号化されていない arm64 版が必要で、実行ファイルのヘッダーに拡張を追加できる空きがある場合に対応します。
+
 ### Mac で IPA を作る
 
 [Noctessia Tube Builder for Mac](https://github.com/sara31939/noctessia-tube/actions/workflows/mac-builder.yml) の成功した実行を開き、**Artifacts → Noctessia-Tube-Builder-macOS-arm64** をダウンロードします。ZIP を展開して **Noctessia Tube Builder.app** を開きます。1.1 以降は macOS 13 以上の Apple Silicon（M1 以降）向けです。
@@ -51,3 +64,4 @@ Noctessia Tube の組み合わせたソースとビルドは [GPL-3.0-or-later](
 - [返信欄の互換処理](CommentReplies/CommentReplies.x) は [YouTubeLegacy の修正](https://github.com/PoomSmart/YouTubeLegacy/commit/1889df22df27fc7ab34230fb240e5d688e81ce54) を元にしています。[MIT ライセンス](CommentReplies/LICENSE)
 - 一部の広告フィルターは [YouTube-X](https://github.com/PoomSmart/YouTube-X) の実装を元にしています。[MIT ライセンス](LICENSE.YouTube-X)
 - Reachability の著作権表示と利用条件を [LICENSE.Reachability](LICENSE.Reachability) に収録しています。
+- iPhone 用ビルダー ZIP には、[Cyan に同梱されている ElleKit の CydiaSubstrate 互換ランタイム](https://github.com/asdfzxcvbn/pyzule-rw/tree/740d3716dcd98c20c000f12cdb88f1f0b2a533a4/cyan/extras/CydiaSubstrate.framework) とその BSD ライセンスを収録しています。
