@@ -1,4 +1,5 @@
 #import "YTLite.h"
+#import <AVFoundation/AVFoundation.h>
 #import "Utils/YTLMediaFeatures.h"
 #import <objc/message.h>
 #import "../protobuf/objectivec/GPBDescriptor.h"
@@ -644,6 +645,37 @@ static void trackWatchDownloadPlayer(YTPlayerViewController *player) {
     }
 }
 
+// Keep the native loader attached by exporting the original item asset.
+static NSMapTable<NSString *, id> *nativePlayers(void) {
+    static NSMapTable *players;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ players = [NSMapTable strongToWeakObjectsMapTable]; });
+    return players;
+}
+
+%hook MLAVPlayer
+- (id)initWithVideo:(id)video playerConfig:(id)config stickySettings:(id)settings externalPlaybackActive:(BOOL)external {
+    id result = %orig;
+    id details = YTLMediaObjectProperty(video, @selector(videoDetails));
+    id identifier = YTLMediaObjectProperty(details, @selector(videoId));
+    if (result && [identifier isKindOfClass:NSString.class] && [identifier length]) {
+        @synchronized (nativePlayers()) { [nativePlayers() setObject:result forKey:identifier]; }
+    }
+    return result;
+}
+%end
+
+static AVAsset *watchAsset(NSString *videoID) {
+    id player;
+    @synchronized (nativePlayers()) { player = [nativePlayers() objectForKey:videoID]; }
+    id video = YTLMediaObjectProperty(player, @selector(video));
+    id details = YTLMediaObjectProperty(video, @selector(videoDetails));
+    if (![videoID isEqual:YTLMediaObjectProperty(details, @selector(videoId))]) return nil;
+    id loader = YTLMediaObjectProperty(player, @selector(assetPlayer));
+    AVPlayerItem *item = YTLMediaObjectProperty(loader, @selector(playerItem));
+    return [item isKindOfClass:AVPlayerItem.class] ? item.asset : nil;
+}
+
 static BOOL downloadFromOfflineButton(NSString *videoID) {
     if (!NSThread.isMainThread || videoID.length == 0) return NO;
     YTPlayerViewController *player = watchDownloadPlayer;
@@ -655,7 +687,7 @@ static BOOL downloadFromOfflineButton(NSString *videoID) {
     if (downloadInProgress) return YES;
 
     downloadInProgress = YES;
-    YTLDownloadVideo(watchResponseSourcesForVideo(player, videoID), videoID, ^(NSURL *file, YTLVideoDownloadStatus status) {
+    YTLDownloadWatchAsset(watchAsset(videoID), player.activeVideo.totalMediaTime, watchResponseSourcesForVideo(player, videoID), videoID, ^(NSURL *file, YTLVideoDownloadStatus status) {
         downloadInProgress = NO;
         UIViewController *current = [%c(YTUIUtils) topViewControllerForPresenting];
         if (!file) {

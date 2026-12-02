@@ -15,3 +15,7 @@ typedef NS_ENUM(NSInteger, YTLVideoDownloadStatus) {
 
 void YTLDownloadVideo(NSArray *sources, NSString *videoID,
                       void (^completion)(NSURL *file, YTLVideoDownloadStatus status));
+
+@class AVAsset;
+void YTLDownloadWatchAsset(AVAsset *asset, NSTimeInterval duration, NSArray *sources, NSString *videoID,
+                           void (^completion)(NSURL *file, YTLVideoDownloadStatus status));

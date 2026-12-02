@@ -433,3 +433,49 @@ void YTLDownloadVideo(NSArray *sources, NSString *videoID,
         YTLFetchCandidates(muxed, output, nil, 0, finish);
     });
 }
+
+void YTLDownloadWatchAsset(AVAsset *asset, NSTimeInterval duration, NSArray *sources, NSString *videoID,
+                           void (^completion)(NSURL *file, YTLVideoDownloadStatus status)) {
+    if (!asset || !isfinite(duration) || duration <= 0) {
+        YTLDownloadVideo(sources, videoID, completion);
+        return;
+    }
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSFileManager *manager = NSFileManager.defaultManager;
+        NSURL *directory = [manager.temporaryDirectory URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
+        NSURL *file = [directory URLByAppendingPathComponent:[videoID stringByAppendingPathExtension:@"mp4"]];
+        void (^finish)(BOOL) = ^(BOOL success) {
+            if (!success) [manager removeItemAtURL:directory error:NULL];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (success) completion(file, YTLVideoDownloadSuccess);
+                else YTLDownloadVideo(sources, videoID, completion);
+            });
+        };
+        AVAssetExportSession *session = [[AVAssetExportSession alloc] initWithAsset:asset presetName:AVAssetExportPresetPassthrough];
+        if (![session.supportedFileTypes containsObject:AVFileTypeMPEG4] ||
+            ![manager createDirectoryAtURL:directory withIntermediateDirectories:NO attributes:nil error:NULL]) {
+            finish(NO);
+            return;
+        }
+        session.outputFileType = AVFileTypeMPEG4;
+        session.outputURL = file;
+        // The default time range exports from the start through the end of the asset.
+        [session exportAsynchronouslyWithCompletionHandler:^{
+            BOOL complete = session.status == AVAssetExportSessionStatusCompleted;
+            if (complete) {
+                AVURLAsset *saved = [AVURLAsset URLAssetWithURL:file options:nil];
+                for (AVMediaType type in @[AVMediaTypeVideo, AVMediaTypeAudio]) {
+                    AVAssetTrack *track = [saved tracksWithMediaType:type].firstObject;
+                    if (!track) { complete = NO; break; }
+                    double start = CMTimeGetSeconds(track.timeRange.start);
+                    double end = CMTimeGetSeconds(CMTimeRangeGetEnd(track.timeRange));
+                    double tolerance = MIN(0.5, duration * 0.05);
+                    if (!isfinite(start) || !isfinite(end) || fabs(start) > tolerance || fabs(duration - end) > tolerance)
+                        complete = NO;
+                }
+            }
+            os_log(YTLDownloadLog(), "Native full export status=%{public}ld complete=%{public}d", (long)session.status, complete);
+            finish(complete);
+        }];
+    });
+}
