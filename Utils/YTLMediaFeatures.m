@@ -248,27 +248,45 @@ static void YTLMuxStreams(NSURL *videoFile, NSURL *audioFile, NSURL *output, voi
     export.outputURL = output;
     export.outputFileType = AVFileTypeMPEG4;
     [export exportAsynchronouslyWithCompletionHandler:^{
-        [NSFileManager.defaultManager removeItemAtURL:videoFile error:NULL];
-        [NSFileManager.defaultManager removeItemAtURL:audioFile error:NULL];
         finish(export.status == AVAssetExportSessionStatusCompleted);
     }];
 }
 
 static void YTLDownloadTracks(NSURL *video, NSURL *audio, NSURL *output, void (^finish)(BOOL)) {
-    if (!video || !audio) {
-        finish(NO);
-        return;
-    }
     NSURL *directory = output.URLByDeletingLastPathComponent;
     NSURL *videoFile = [directory URLByAppendingPathComponent:@"video.mp4"];
     NSURL *audioFile = [directory URLByAppendingPathComponent:@"audio.m4a"];
-    YTLFetchStream(video, videoFile, 0, 0, ^(BOOL videoComplete) {
-        if (!videoComplete) { finish(NO); return; }
-        YTLFetchStream(audio, audioFile, 0, 0, ^(BOOL audioComplete) {
-            if (!audioComplete) { finish(NO); return; }
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-                YTLMuxStreams(videoFile, audioFile, output, finish);
-            });
+    void (^finishTracks)(BOOL) = ^(BOOL success) {
+        [NSFileManager.defaultManager removeItemAtURL:videoFile error:NULL];
+        [NSFileManager.defaultManager removeItemAtURL:audioFile error:NULL];
+        finish(success);
+    };
+    dispatch_group_t transfers = dispatch_group_create();
+    __block BOOL videoComplete = NO;
+    __block BOOL audioComplete = NO;
+    dispatch_group_enter(transfers);
+    YTLFetchStream(video, videoFile, 0, 0, ^(BOOL complete) {
+        videoComplete = complete;
+        dispatch_group_leave(transfers);
+    });
+    dispatch_group_enter(transfers);
+    YTLFetchStream(audio, audioFile, 0, 0, ^(BOOL complete) {
+        audioComplete = complete;
+        dispatch_group_leave(transfers);
+    });
+    dispatch_group_notify(transfers, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        if (videoComplete && audioComplete) YTLMuxStreams(videoFile, audioFile, output, finishTracks);
+        else finishTracks(NO);
+    });
+}
+
+static void YTLDownloadCombinedFile(NSURL *url, NSURL *output, void (^finish)(BOOL)) {
+    YTLFetchStream(url, output, 0, 0, ^(BOOL complete) {
+        if (!complete) { finish(NO); return; }
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            AVURLAsset *asset = [AVURLAsset URLAssetWithURL:output options:nil];
+            finish(!asset.hasProtectedContent && [asset tracksWithMediaType:AVMediaTypeVideo].count &&
+                   [asset tracksWithMediaType:AVMediaTypeAudio].count);
         });
     });
 }
@@ -300,23 +318,17 @@ void YTLDownloadVideo(NSArray *sources, NSString *videoID,
             completion(success ? output : nil, success ? YTLVideoDownloadSuccess : YTLVideoDownloadFailed);
         });
     };
-    if (!muxed) {
-        YTLDownloadTracks(video, audio, output, finish);
+    if (!video || !audio) {
+        YTLDownloadCombinedFile(muxed, output, finish);
         return;
     }
 
-    YTLFetchStream(muxed, output, 0, 0, ^(BOOL complete) {
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            if (complete) {
-                AVURLAsset *asset = [AVURLAsset URLAssetWithURL:output options:nil];
-                if (!asset.hasProtectedContent && [asset tracksWithMediaType:AVMediaTypeVideo].count &&
-                    [asset tracksWithMediaType:AVMediaTypeAudio].count) {
-                    finish(YES);
-                    return;
-                }
-            }
-            [manager removeItemAtURL:output error:NULL];
-            YTLDownloadTracks(video, audio, output, finish);
-        });
+    YTLDownloadTracks(video, audio, output, ^(BOOL complete) {
+        if (complete || !muxed) {
+            finish(complete);
+            return;
+        }
+        [manager removeItemAtURL:output error:NULL];
+        YTLDownloadCombinedFile(muxed, output, finish);
     });
 }
