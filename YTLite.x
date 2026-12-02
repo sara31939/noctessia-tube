@@ -676,6 +676,22 @@ static AVAsset *watchAsset(NSString *videoID) {
     return [item isKindOfClass:AVPlayerItem.class] ? item.asset : nil;
 }
 
+static AVAsset *currentWatchAsset(YTPlayerViewController *controller, NSString *videoID) {
+    AVAsset *asset = watchAsset(videoID);
+    if (asset) return asset;
+    if ([controller respondsToSelector:@selector(isPlayingAd)] && controller.isPlayingAd) return nil;
+
+    id item = YTLMediaObjectProperty(controller.activeVideo, @selector(playerItem));
+    if ([item isKindOfClass:AVPlayerItem.class]) return [(AVPlayerItem *)item asset];
+    id playerView = YTLMediaObjectProperty(controller, @selector(playerView));
+    UIView *renderer = YTLMediaObjectProperty(playerView, @selector(renderingView));
+    if (![renderer isKindOfClass:UIView.class] || !renderer.window ||
+        ![renderer isDescendantOfView:controller.viewIfLoaded]) return nil;
+    AVPlayerLayer *layer = YTLMediaObjectProperty(renderer, @selector(playerLayer));
+    if (![layer isKindOfClass:AVPlayerLayer.class]) layer = (AVPlayerLayer *)renderer.layer;
+    return [layer isKindOfClass:AVPlayerLayer.class] ? layer.player.currentItem.asset : nil;
+}
+
 @interface YTLVideoFilePicker : UIDocumentPickerViewController
 @property (nonatomic, strong) NSURL *temporaryDirectory;
 @end
@@ -697,7 +713,7 @@ static BOOL downloadFromOfflineButton(NSString *videoID) {
     if (downloadInProgress) return YES;
 
     downloadInProgress = YES;
-    YTLDownloadWatchAsset(watchAsset(videoID), player.activeVideo.totalMediaTime, watchResponseSourcesForVideo(player, videoID), videoID, ^(NSURL *file, YTLVideoDownloadStatus status) {
+    YTLDownloadWatchAsset(currentWatchAsset(player, videoID), player.activeVideo.totalMediaTime, watchResponseSourcesForVideo(player, videoID), videoID, ^(NSURL *file, YTLVideoDownloadStatus status) {
         downloadInProgress = NO;
         UIViewController *current = [%c(YTUIUtils) topViewControllerForPresenting];
         if (!file) {
@@ -997,6 +1013,13 @@ static char offlineEventVideoIDKey;
 
 // Fit 'Play All' Buttons Text For Localizations
 %hook YTQTMButton
+- (void)sendAction:(SEL)action to:(id)target forEvent:(UIEvent *)event {
+    YTPlayerViewController *player = watchDownloadPlayer;
+    if ([self.accessibilityIdentifier isEqualToString:@"id.ui.add_to.offline.button"] &&
+        player.viewIfLoaded && [self isDescendantOfView:player.viewIfLoaded] && downloadFromOfflineButton(player.contentVideoID)) return;
+    %orig;
+}
+
 - (NSString *)accessibilityLabel {
     if ([self.accessibilityIdentifier isEqualToString:@"id.ui.add_to.offline.button"]) return LOC(@"SaveVideoFile");
     return %orig;

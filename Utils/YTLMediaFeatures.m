@@ -436,11 +436,17 @@ void YTLDownloadVideo(NSArray *sources, NSString *videoID,
 
 void YTLDownloadWatchAsset(AVAsset *asset, NSTimeInterval duration, NSArray *sources, NSString *videoID,
                            void (^completion)(NSURL *file, YTLVideoDownloadStatus status)) {
-    if (!asset || !isfinite(duration) || duration <= 0) {
+    if (!asset) {
         YTLDownloadVideo(sources, videoID, completion);
         return;
     }
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        double expectedDuration = duration;
+        if (!isfinite(expectedDuration) || expectedDuration <= 0) expectedDuration = CMTimeGetSeconds(asset.duration);
+        if (!isfinite(expectedDuration) || expectedDuration <= 0) {
+            dispatch_async(dispatch_get_main_queue(), ^{ YTLDownloadVideo(sources, videoID, completion); });
+            return;
+        }
         NSFileManager *manager = NSFileManager.defaultManager;
         NSURL *directory = [manager.temporaryDirectory URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
         NSURL *file = [directory URLByAppendingPathComponent:[videoID stringByAppendingPathExtension:@"mp4"]];
@@ -469,8 +475,8 @@ void YTLDownloadWatchAsset(AVAsset *asset, NSTimeInterval duration, NSArray *sou
                     if (!track) { complete = NO; break; }
                     double start = CMTimeGetSeconds(track.timeRange.start);
                     double end = CMTimeGetSeconds(CMTimeRangeGetEnd(track.timeRange));
-                    double tolerance = MIN(0.5, duration * 0.05);
-                    if (!isfinite(start) || !isfinite(end) || fabs(start) > tolerance || fabs(duration - end) > tolerance)
+                    double tolerance = MIN(0.5, expectedDuration * 0.05);
+                    if (!isfinite(start) || !isfinite(end) || fabs(start) > tolerance || fabs(expectedDuration - end) > tolerance)
                         complete = NO;
                 }
             }
