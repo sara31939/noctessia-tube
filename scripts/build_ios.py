@@ -164,6 +164,7 @@ def assemble(base, output, payload):
                     app_file.chmod((entry.external_attr >> 16) & 0o777 | 0o111)
                     target.write(app_file, executable)
                 elif entry.filename == plists[0].filename:
+                    plist.setdefault("NSPhotoLibraryAddUsageDescription", "Save downloaded videos to Photos.")
                     plist.pop("UISupportedDevices", None)
                     target.writestr(entry.filename, plistlib.dumps(plist, fmt=plistlib.FMT_BINARY))
                 elif not entry.filename.startswith((app + "PlugIns/", app + "Watch/")):

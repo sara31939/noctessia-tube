@@ -676,6 +676,16 @@ static AVAsset *watchAsset(NSString *videoID) {
     return [item isKindOfClass:AVPlayerItem.class] ? item.asset : nil;
 }
 
+@interface YTLVideoFilePicker : UIDocumentPickerViewController
+@property (nonatomic, strong) NSURL *temporaryDirectory;
+@end
+
+@implementation YTLVideoFilePicker
+- (void)dealloc {
+    if (_temporaryDirectory) [NSFileManager.defaultManager removeItemAtURL:_temporaryDirectory error:NULL];
+}
+@end
+
 static BOOL downloadFromOfflineButton(NSString *videoID) {
     if (!NSThread.isMainThread || videoID.length == 0) return NO;
     YTPlayerViewController *player = watchDownloadPlayer;
@@ -702,13 +712,27 @@ static BOOL downloadFromOfflineButton(NSString *videoID) {
             [NSFileManager.defaultManager removeItemAtURL:directory error:NULL];
             return;
         }
-        UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[file] applicationActivities:nil];
-        share.popoverPresentationController.sourceView = current.view;
-        share.popoverPresentationController.sourceRect = current.view.bounds;
-        share.completionWithItemsHandler = ^(UIActivityType type, BOOL completed, NSArray *items, NSError *error) {
-            [NSFileManager.defaultManager removeItemAtURL:directory error:NULL];
-        };
-        [current presentViewController:share animated:YES completion:nil];
+        if (ytlBool(@"saveDownloadsToPhotos")) {
+            NSString *usage = [NSBundle.mainBundle objectForInfoDictionaryKey:@"NSPhotoLibraryAddUsageDescription"];
+            if (!usage.length) {
+                [NSFileManager.defaultManager removeItemAtURL:directory error:NULL];
+                [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"VideoPhotoPermission") firstResponder:current] send];
+                return;
+            }
+            [PHPhotoLibrary.sharedPhotoLibrary performChanges:^{
+                [PHAssetChangeRequest creationRequestForAssetFromVideoAtFileURL:file];
+            } completionHandler:^(BOOL saved, NSError *error) {
+                [NSFileManager.defaultManager removeItemAtURL:directory error:NULL];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    UIViewController *top = [%c(YTUIUtils) topViewControllerForPresenting];
+                    [[%c(YTToastResponderEvent) eventWithMessage:LOC(saved ? @"Saved" : @"VideoPhotoSaveFailed") firstResponder:top] send];
+                });
+            }];
+            return;
+        }
+        YTLVideoFilePicker *picker = [[YTLVideoFilePicker alloc] initWithURL:file inMode:UIDocumentPickerModeExportToService];
+        picker.temporaryDirectory = directory;
+        [current presentViewController:picker animated:YES completion:nil];
     });
     return YES;
 }

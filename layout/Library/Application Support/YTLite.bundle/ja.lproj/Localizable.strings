@@ -281,3 +281,11 @@
 "Saved" = "写真に保存しました";
 "Done" = "完了";
 "Error" = "エラー";
+
+"VideoSaveToPhotos" = "ダウンロードした動画を写真に保存";
+
+"VideoSaveToPhotosDesc" = "オフにすると「ファイル」で保存先フォルダを選べます。";
+
+"VideoPhotoPermission" = "このアプリでは写真への追加が許可されていません。";
+
+"VideoPhotoSaveFailed" = "写真に保存できませんでした。写真へのアクセス権と空き容量を確認してください。";

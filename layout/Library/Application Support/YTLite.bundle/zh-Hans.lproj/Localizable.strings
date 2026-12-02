@@ -274,3 +274,11 @@
 "Saved" = "已保存到照片";
 "Done" = "完成";
 "Error" = "错误";
+
+"VideoSaveToPhotos" = "Save downloaded videos to Photos";
+
+"VideoSaveToPhotosDesc" = "When off, choose a folder in Files.";
+
+"VideoPhotoPermission" = "Photos access is unavailable in this app build.";
+
+"VideoPhotoSaveFailed" = "Could not save to Photos. Check Photos access and available storage.";

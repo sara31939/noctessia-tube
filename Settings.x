@@ -175,6 +175,7 @@ static NSString *GetCacheSize() {
             NSArray <YTSettingsSectionItem *> *rows = @[
             [self switchWithTitle:@"RemoveAds" key:@"noAds"],
             [self switchWithTitle:@"SponsorBlock" key:@"sponsorBlock"],
+            [self switchWithTitle:@"VideoSaveToPhotos" key:@"saveDownloadsToPhotos"],
             [self switchWithTitle:@"BackgroundPlayback" key:@"backgroundPlayback"]
         ];
 

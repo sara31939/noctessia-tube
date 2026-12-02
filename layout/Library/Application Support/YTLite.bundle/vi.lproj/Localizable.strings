@@ -274,3 +274,11 @@
 "Saved" = "Đã lưu vào Ảnh";
 "Done" = "Xong";
 "Error" = "Lỗi";
+
+"VideoSaveToPhotos" = "Save downloaded videos to Photos";
+
+"VideoSaveToPhotosDesc" = "When off, choose a folder in Files.";
+
+"VideoPhotoPermission" = "Photos access is unavailable in this app build.";
+
+"VideoPhotoSaveFailed" = "Could not save to Photos. Check Photos access and available storage.";
