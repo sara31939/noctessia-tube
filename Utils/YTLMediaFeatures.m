@@ -437,6 +437,7 @@ void YTLDownloadVideo(NSArray *sources, NSString *videoID,
 void YTLDownloadWatchAsset(AVAsset *asset, NSTimeInterval duration, NSArray *sources, NSString *videoID,
                            void (^completion)(NSURL *file, YTLVideoDownloadStatus status)) {
     if (!asset) {
+        os_log(YTLDownloadLog(), "Native download: no playback asset");
         YTLDownloadVideo(sources, videoID, completion);
         return;
     }
@@ -444,6 +445,7 @@ void YTLDownloadWatchAsset(AVAsset *asset, NSTimeInterval duration, NSArray *sou
         double expectedDuration = duration;
         if (!isfinite(expectedDuration) || expectedDuration <= 0) expectedDuration = CMTimeGetSeconds(asset.duration);
         if (!isfinite(expectedDuration) || expectedDuration <= 0) {
+            os_log(YTLDownloadLog(), "Native download: duration unavailable");
             dispatch_async(dispatch_get_main_queue(), ^{ YTLDownloadVideo(sources, videoID, completion); });
             return;
         }
@@ -458,13 +460,21 @@ void YTLDownloadWatchAsset(AVAsset *asset, NSTimeInterval duration, NSArray *sou
             });
         };
         AVAssetExportSession *session = [[AVAssetExportSession alloc] initWithAsset:asset presetName:AVAssetExportPresetPassthrough];
-        if (![session.supportedFileTypes containsObject:AVFileTypeMPEG4] ||
-            ![manager createDirectoryAtURL:directory withIntermediateDirectories:NO attributes:nil error:NULL]) {
+        if (![session.supportedFileTypes containsObject:AVFileTypeMPEG4]) {
+            session = [[AVAssetExportSession alloc] initWithAsset:asset presetName:AVAssetExportPresetHighestQuality];
+        }
+        if (![session.supportedFileTypes containsObject:AVFileTypeMPEG4]) {
+            os_log(YTLDownloadLog(), "Native download: asset has no MP4 export preset");
+            finish(NO);
+            return;
+        }
+        if (![manager createDirectoryAtURL:directory withIntermediateDirectories:NO attributes:nil error:NULL]) {
             finish(NO);
             return;
         }
         session.outputFileType = AVFileTypeMPEG4;
         session.outputURL = file;
+        os_log(YTLDownloadLog(), "Native download: starting full export");
         // The default time range exports from the start through the end of the asset.
         [session exportAsynchronouslyWithCompletionHandler:^{
             BOOL complete = session.status == AVAssetExportSessionStatusCompleted;
