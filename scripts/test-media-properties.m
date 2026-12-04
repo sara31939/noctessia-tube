@@ -21,11 +21,16 @@
 
 @interface TestPlaybackSource : NSObject
 @property (nonatomic, copy) NSString *videoId;
+@property (nonatomic, copy) NSString *videoID;
 @property (nonatomic, strong) id playerData;
 @property (nonatomic, strong) id streamingData;
 @property (nonatomic, strong) NSArray *formatsArray;
 @property (nonatomic, strong) NSArray *adaptiveFormatsArray;
 @property (nonatomic, strong) NSArray *adaptiveStreams;
+@property (nonatomic, strong) NSArray *selectableVideoFormats;
+@property (nonatomic, strong) NSArray *selectableAudioFormats;
+@property (nonatomic, strong) id selectedVideoFormat;
+@property (nonatomic, strong) id selectedAudioFormat;
 @property (nonatomic, strong) id formatStream;
 @property (nonatomic, strong) id audioTrack;
 @property (nonatomic) BOOL audioIsDefault;
@@ -44,8 +49,9 @@ static void testPlaybackStreams(void) {
     NSString *videoID = @"dQw4w9WgXcQ";
     TestPlaybackSource *streaming = [TestPlaybackSource new];
     TestPlaybackSource *matching = [TestPlaybackSource new];
-    matching.videoId = videoID;
+    matching.videoId = @"";
     TestPlaybackSource *wrapper = [TestPlaybackSource new];
+    wrapper.videoID = videoID;
     wrapper.playerData = matching;
     wrapper.streamingData = streaming;
     TestPlaybackSource *stale = [TestPlaybackSource new];
@@ -53,6 +59,8 @@ static void testPlaybackStreams(void) {
 
     NSArray *sources = YTLPlaybackSourcesForVideo(@[stale, wrapper, wrapper], videoID);
     NSCAssert(([sources isEqual:@[matching, wrapper]]), @"Keep the matching native wrapper and data only once");
+    matching.videoId = @"bbbbbbbbbbb";
+    NSCAssert(YTLPlaybackSourcesForVideo(@[wrapper], videoID).count == 0, @"Reject a response for a different video");
 }
 
 static TestPlaybackSource *stream(NSString *url, NSString *mime, NSString *quality) {
@@ -89,7 +97,8 @@ static void testDownloadPlans(void) {
     streaming.adaptiveStreams = @[wrapped, resolved, alternateAudio, audio];
     streaming.adaptiveFormatsArray = @[webm, video, invalidHost, insecure, credentials];
 
-    NSArray *plans = YTLVideoDownloadPlans(YTLPlaybackSourcesForVideo(@[response], videoID));
+    NSUInteger videoCount = 0, audioCount = 0;
+    NSArray *plans = YTLVideoDownloadPlans(YTLPlaybackSourcesForVideo(@[response], videoID), @[], &videoCount, &audioCount);
     NSURL *bestVideoURL = [NSURL URLWithString:wrapped.URL];
     NSURL *videoURL = [NSURL URLWithString:video.URL];
     NSURL *defaultAudioURL = [NSURL URLWithString:audio.URL];
@@ -97,11 +106,25 @@ static void testDownloadPlans(void) {
     NSArray *expected = @[@[bestVideoURL, defaultAudioURL], @[videoURL, defaultAudioURL],
                           @[bestVideoURL, alternateAudioURL], @[videoURL, alternateAudioURL]];
     NSCAssert([plans isEqualToArray:expected], @"Pair each video-only track with audio, preferring default audio and higher quality");
-    NSCAssert(YTLVideoDownloadPlans(YTLPlaybackSourcesForVideo(@[response], @"aaaaaaaaaaa")).count == 0,
+    NSCAssert(videoCount == 2 && audioCount == 2, @"Count unique compatible URLs without exposing them");
+    NSCAssert(YTLVideoDownloadPlans(YTLPlaybackSourcesForVideo(@[response], @"aaaaaaaaaaa"), @[], NULL, NULL).count == 0,
               @"Media for a different video must never be selected");
 
     streaming.adaptiveStreams = nil;
-    NSCAssert(YTLVideoDownloadPlans(@[response]).count == 0, @"A progressive file cannot replace a missing audio track");
+    NSCAssert(YTLVideoDownloadPlans(@[response], @[], NULL, NULL).count == 0, @"A progressive file cannot replace a missing audio track");
+}
+
+static void testNativeFormatsWithoutRawResponse(void) {
+    TestPlaybackSource *provider = [TestPlaybackSource new];
+    TestPlaybackSource *wrappedVideo = stream(@"https://r1.googlevideo.com/wrapper", nil, @"720p");
+    TestPlaybackSource *rawVideo = stream(@"https://r1.googlevideo.com/raw-video", nil, @"720p");
+    TestPlaybackSource *wrappedAudio = stream(@"https://r1.googlevideo.com/native-audio", nil, nil);
+    wrappedVideo.formatStream = rawVideo;
+    provider.selectableVideoFormats = @[wrappedVideo];
+    provider.selectedAudioFormat = wrappedAudio;
+    NSArray *expected = @[@[[NSURL URLWithString:rawVideo.URL], [NSURL URLWithString:wrappedAudio.URL]]];
+    NSCAssert([YTLVideoDownloadPlans(@[], @[provider], NULL, NULL) isEqualToArray:expected],
+              @"Use the raw format URL and the selected native audio even when the response has no adaptive array");
 }
 
 int main(void) {
@@ -114,6 +137,7 @@ int main(void) {
 
         testPlaybackStreams();
         testDownloadPlans();
+        testNativeFormatsWithoutRawResponse();
     }
     return 0;
 }

@@ -19,7 +19,7 @@
 @end
 
 static BOOL YTLValidVideoID(NSString *videoID) {
-    if (videoID.length != 11) return NO;
+    if (![videoID isKindOfClass:NSString.class] || videoID.length != 11) return NO;
     NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
         @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"];
     return [videoID rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound;
@@ -112,20 +112,30 @@ id YTLMediaObjectProperty(id object, SEL getter) {
     }
 }
 
+static NSString *YTLPlaybackVideoIDFromData(id response, id data) {
+    id details = YTLMediaObjectProperty(data, @selector(videoDetails));
+    id identifiers[] = {
+        YTLMediaObjectProperty(details, @selector(videoId)), YTLMediaObjectProperty(details, @selector(videoID)),
+        YTLMediaObjectProperty(data, @selector(videoId)), YTLMediaObjectProperty(data, @selector(videoID)),
+        YTLMediaObjectProperty(response, @selector(videoId)), YTLMediaObjectProperty(response, @selector(videoID)),
+        YTLMediaObjectProperty(response, @selector(ID))
+    };
+    for (NSUInteger index = 0; index < sizeof(identifiers) / sizeof(identifiers[0]); index++) {
+        if (YTLValidVideoID(identifiers[index])) return identifiers[index];
+    }
+    return nil;
+}
+
+NSString *YTLPlaybackVideoID(id response) {
+    return YTLPlaybackVideoIDFromData(response, YTLMediaObjectProperty(response, @selector(playerData)) ?: response);
+}
+
 NSArray *YTLPlaybackSourcesForVideo(NSArray *responses, NSString *videoID) {
     if (!YTLValidVideoID(videoID)) return @[];
     NSMutableArray *sources = [NSMutableArray array];
     for (id response in responses) {
         id data = YTLMediaObjectProperty(response, @selector(playerData)) ?: response;
-        id details = YTLMediaObjectProperty(data, @selector(videoDetails));
-        id candidateID = YTLMediaObjectProperty(details, @selector(videoId)) ?:
-            YTLMediaObjectProperty(details, @selector(videoID)) ?:
-            YTLMediaObjectProperty(data, @selector(videoId)) ?:
-            YTLMediaObjectProperty(data, @selector(videoID)) ?:
-            YTLMediaObjectProperty(response, @selector(videoId)) ?:
-            YTLMediaObjectProperty(response, @selector(videoID)) ?:
-            YTLMediaObjectProperty(response, @selector(ID));
-        if (![videoID isEqual:candidateID]) continue;
+        if (![videoID isEqual:YTLPlaybackVideoIDFromData(response, data)]) continue;
         if ([sources indexOfObjectIdenticalTo:data] == NSNotFound) [sources addObject:data];
         if (response != data && [sources indexOfObjectIdenticalTo:response] == NSNotFound &&
             YTLMediaObjectProperty(response, @selector(streamingData))) [sources addObject:response];
@@ -158,13 +168,15 @@ static BOOL YTLMediaBoolProperty(id object, SEL getter) {
         ((BOOL (*)(id, SEL))objc_msgSend)(object, getter);
 }
 
-static void YTLCollectDownloadStreams(id formats, NSMutableArray<YTLDownloadStream *> *video,
+typedef NS_ENUM(NSUInteger, YTLTrackKind) { YTLTrackUnknown, YTLTrackVideo, YTLTrackAudio };
+
+static void YTLCollectDownloadStreams(id formats, YTLTrackKind kind, NSMutableArray<YTLDownloadStream *> *video,
                                       NSMutableArray<YTLDownloadStream *> *audio) {
     if (![formats isKindOfClass:NSArray.class]) return;
     for (id format in formats) {
         id raw = YTLMediaObjectProperty(format, @selector(formatStream)) ?: format;
-        NSURL *url = YTLDirectMediaURL(YTLMediaObjectProperty(format, @selector(URL))) ?:
-            YTLDirectMediaURL(YTLMediaObjectProperty(raw, @selector(URL))) ?:
+        NSURL *url = YTLDirectMediaURL(YTLMediaObjectProperty(raw, @selector(URL))) ?:
+            YTLDirectMediaURL(YTLMediaObjectProperty(format, @selector(URL))) ?:
             YTLDirectMediaURL(YTLMediaObjectProperty(raw, @selector(url)));
         if (!url) continue;
 
@@ -181,10 +193,10 @@ static void YTLCollectDownloadStreams(id formats, NSMutableArray<YTLDownloadStre
         NSString *container = [[mime componentsSeparatedByString:@";"].firstObject
             stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         NSMutableArray<YTLDownloadStream *> *streams = nil;
-        if ([container isEqualToString:@"video/mp4"] ||
-            (!container.length && YTLMediaBoolProperty(format, @selector(videoOnly)))) streams = video;
-        if ([container isEqualToString:@"audio/mp4"] ||
-            (!container.length && YTLMediaBoolProperty(format, @selector(audioOnly)))) streams = audio;
+        if (kind != YTLTrackAudio && ([container isEqualToString:@"video/mp4"] ||
+            (!container.length && (kind == YTLTrackVideo || YTLMediaBoolProperty(format, @selector(videoOnly)))))) streams = video;
+        if (kind != YTLTrackVideo && ([container isEqualToString:@"audio/mp4"] ||
+            (!container.length && (kind == YTLTrackAudio || YTLMediaBoolProperty(format, @selector(audioOnly)))))) streams = audio;
         if (!streams) continue;
 
         id label = YTLMediaObjectProperty(raw, @selector(qualityLabel)) ?: YTLMediaObjectProperty(format, @selector(qualityLabel));
@@ -197,15 +209,29 @@ static void YTLCollectDownloadStreams(id formats, NSMutableArray<YTLDownloadStre
     }
 }
 
-NSArray<NSArray<NSURL *> *> *YTLVideoDownloadPlans(NSArray *sources) {
+static void YTLCollectPlayerFormats(id provider, SEL selected, SEL available, YTLTrackKind kind,
+                                    NSMutableArray<YTLDownloadStream *> *video, NSMutableArray<YTLDownloadStream *> *audio) {
+    id format = YTLMediaObjectProperty(provider, selected);
+    if (format) YTLCollectDownloadStreams(@[format], kind, video, audio);
+    YTLCollectDownloadStreams(YTLMediaObjectProperty(provider, available), kind, video, audio);
+}
+
+NSArray<NSArray<NSURL *> *> *YTLVideoDownloadPlans(NSArray *sources, NSArray *formatProviders,
+                                                  NSUInteger *videoCount, NSUInteger *audioCount) {
     NSMutableArray<YTLDownloadStream *> *video = [NSMutableArray array];
     NSMutableArray<YTLDownloadStream *> *audio = [NSMutableArray array];
     for (id source in sources) {
         id streaming = YTLMediaObjectProperty(source, @selector(streamingData));
         id raw = YTLMediaObjectProperty(streaming, @selector(streamingData)) ?: streaming;
-        YTLCollectDownloadStreams(YTLMediaObjectProperty(streaming, @selector(adaptiveStreams)), video, audio);
-        YTLCollectDownloadStreams(YTLMediaObjectProperty(raw, @selector(adaptiveFormatsArray)), video, audio);
+        YTLCollectDownloadStreams(YTLMediaObjectProperty(raw, @selector(adaptiveFormatsArray)), YTLTrackUnknown, video, audio);
+        YTLCollectDownloadStreams(YTLMediaObjectProperty(streaming, @selector(adaptiveStreams)), YTLTrackUnknown, video, audio);
     }
+    for (id provider in formatProviders) {
+        YTLCollectPlayerFormats(provider, @selector(selectedVideoFormat), @selector(selectableVideoFormats), YTLTrackVideo, video, audio);
+        YTLCollectPlayerFormats(provider, @selector(selectedAudioFormat), @selector(selectableAudioFormats), YTLTrackAudio, video, audio);
+    }
+    if (videoCount) *videoCount = [NSSet setWithArray:[video valueForKey:@"url"]].count;
+    if (audioCount) *audioCount = [NSSet setWithArray:[audio valueForKey:@"url"]].count;
 
     [video sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(YTLDownloadStream *left, YTLDownloadStream *right) {
         return [@(right.height) compare:@(left.height)];

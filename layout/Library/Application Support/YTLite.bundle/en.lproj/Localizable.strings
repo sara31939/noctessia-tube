@@ -8,6 +8,7 @@
 "VideoDownloadUnavailable" = "Could not transfer the video or save it as an MP4 file.";
 "VideoDownloadNoPlaybackData" = "Could not find this video's playback data. Reopen the video and try again.";
 "VideoDownloadNoStreams" = "Could not find both a video track and an audio track to save.";
+"VideoDownloadTrackCounts" = "%@ (video URLs %lu, audio URLs %lu)";
 "BackgroundPlayback" = "Background playback";
 "BackgroundPlaybackDesc" = "Enables background playback.";
 
