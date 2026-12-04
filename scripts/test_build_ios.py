@@ -77,7 +77,9 @@ class IOSBuilderTests(unittest.TestCase):
             self.assertEqual(base.read_bytes(), original)
             with zipfile.ZipFile(output) as ipa:
                 self.assertIsNone(ipa.testzip())
-                self.assertNotIn("UISupportedDevices", plistlib.loads(ipa.read(app + "Info.plist")))
+                info = plistlib.loads(ipa.read(app + "Info.plist"))
+                self.assertNotIn("UISupportedDevices", info)
+                self.assertEqual(info["NSPhotoLibraryAddUsageDescription"], "Save downloaded videos to Photos.")
                 self.assertNotIn(app + "PlugIns/Extension.appex/Info.plist", ipa.namelist())
                 self.assertEqual(ipa.read(app + "Resources/retained"), b"resource")
                 self.assertEqual(ipa.read(app + "Frameworks/CydiaSubstrate.framework/CydiaSubstrate"), b"runtime")

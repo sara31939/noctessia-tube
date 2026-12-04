@@ -3,9 +3,8 @@
 #import <CommonCrypto/CommonDigest.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
-#import <os/log.h>
 #import <math.h>
-#import <stdio.h>
+#import <string.h>
 
 @interface YTLSponsorState : NSObject
 @property (nonatomic, copy) NSString *videoID;
@@ -121,6 +120,8 @@ NSArray *YTLPlaybackSourcesForVideo(NSArray *responses, NSString *videoID) {
         id candidateID = YTLMediaObjectProperty(details, @selector(videoId)) ?:
             YTLMediaObjectProperty(details, @selector(videoID)) ?:
             YTLMediaObjectProperty(data, @selector(videoId)) ?:
+            YTLMediaObjectProperty(data, @selector(videoID)) ?:
+            YTLMediaObjectProperty(response, @selector(videoId)) ?:
             YTLMediaObjectProperty(response, @selector(videoID));
         if (![videoID isEqual:candidateID]) continue;
         if ([sources indexOfObjectIdenticalTo:data] == NSNotFound) [sources addObject:data];
@@ -130,368 +131,288 @@ NSArray *YTLPlaybackSourcesForVideo(NSArray *responses, NSString *videoID) {
     return sources;
 }
 
-static NSURL *YTLMediaURL(id value) {
+static NSURL *YTLDirectMediaURL(id value) {
     NSURL *url = [value isKindOfClass:NSString.class] ? [NSURL URLWithString:value] : value;
     if (![url isKindOfClass:NSURL.class]) return nil;
     NSString *host = url.host.lowercaseString;
-    if (url.user || url.password || ![url.scheme.lowercaseString isEqualToString:@"https"] ||
+    if (![url.scheme.lowercaseString isEqualToString:@"https"] || url.user || url.password ||
+        (url.port && url.port.integerValue != 443) ||
         !([host isEqualToString:@"googlevideo.com"] || [host hasSuffix:@".googlevideo.com"])) return nil;
     return url;
 }
 
-static os_log_t YTLDownloadLog(void);
+@interface YTLDownloadStream : NSObject
+@property (nonatomic, strong) NSURL *url;
+@property (nonatomic) NSInteger height;
+@property (nonatomic) BOOL defaultAudio;
+@property (nonatomic) BOOL needsAudio;
+@end
 
-static void YTLCollectStreams(id formats, BOOL adaptive, NSMutableDictionary *URLs, NSMutableDictionary *diagnostics) {
+@implementation YTLDownloadStream
+@end
+
+static BOOL YTLHasDefaultAudioTrack(id format) {
+    id track = YTLMediaObjectProperty(format, @selector(audioTrack));
+    SEL getter = @selector(audioIsDefault);
+    if (![track respondsToSelector:getter]) return NO;
+    const char *returnType = [track methodSignatureForSelector:getter].methodReturnType;
+    return returnType && strcmp(returnType, @encode(BOOL)) == 0 && ((BOOL (*)(id, SEL))objc_msgSend)(track, getter);
+}
+
+static void YTLCollectDownloadStreams(id formats, BOOL adaptive, NSMutableArray<YTLDownloadStream *> *muxed,
+                                       NSMutableArray<YTLDownloadStream *> *video, NSMutableArray<YTLDownloadStream *> *audio) {
     if (![formats isKindOfClass:NSArray.class]) return;
     for (id format in formats) {
-        diagnostics[@"formats"] = @([diagnostics[@"formats"] unsignedIntegerValue] + 1);
-        id raw = YTLMediaObjectProperty(format, @selector(formatStream));
-        id mime = YTLMediaObjectProperty(raw, @selector(mimeType)) ?: YTLMediaObjectProperty(format, @selector(mimeType));
-        id quality = YTLMediaObjectProperty(format, @selector(qualityLabel)) ?: YTLMediaObjectProperty(raw, @selector(qualityLabel));
-        NSArray *objects = raw && raw != format ? @[format, raw] : @[format];
-        for (id object in objects) {
-            id directURL = YTLMediaObjectProperty(object, @selector(URL)) ?: YTLMediaObjectProperty(object, @selector(url));
-            if (directURL) diagnostics[@"url"] = @([diagnostics[@"url"] unsignedIntegerValue] + 1);
-            if (YTLMediaObjectProperty(object, @selector(signatureCipher)) || YTLMediaObjectProperty(object, @selector(cipher))) {
-                diagnostics[@"cipher"] = @([diagnostics[@"cipher"] unsignedIntegerValue] + 1);
-            }
-            NSURL *url = YTLMediaURL(YTLMediaObjectProperty(object, @selector(URL))) ?:
-                YTLMediaURL(YTLMediaObjectProperty(object, @selector(url)));
-            if (!url) continue;
-            diagnostics[@"validURL"] = @([diagnostics[@"validURL"] unsignedIntegerValue] + 1);
-            NSString *mimeType = [mime isKindOfClass:NSString.class] ? mime : nil;
-            if (!mimeType.length) {
-                for (NSURLQueryItem *parameter in [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO].queryItems) {
-                    if ([parameter.name isEqualToString:@"mime"]) {
-                        mimeType = parameter.value;
-                        break;
-                    }
+        id raw = YTLMediaObjectProperty(format, @selector(formatStream)) ?: format;
+        NSURL *url = YTLDirectMediaURL(YTLMediaObjectProperty(format, @selector(URL))) ?:
+            YTLDirectMediaURL(YTLMediaObjectProperty(raw, @selector(URL))) ?:
+            YTLDirectMediaURL(YTLMediaObjectProperty(raw, @selector(url)));
+        if (!url) continue;
+
+        id rawMime = YTLMediaObjectProperty(raw, @selector(mimeType));
+        NSString *mime = [rawMime isKindOfClass:NSString.class] ? [rawMime lowercaseString] : nil;
+        if (!mime.length) {
+            for (NSURLQueryItem *item in [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO].queryItems) {
+                if ([item.name isEqualToString:@"mime"]) {
+                    mime = item.value.lowercaseString;
+                    break;
                 }
             }
-            NSString *container = [mimeType componentsSeparatedByString:@";"].firstObject.lowercaseString;
-            NSString *key = nil;
-            if ([container isEqualToString:@"video/mp4"]) key = adaptive ? @"video" : @"muxed";
-            if (adaptive && [container isEqualToString:@"audio/mp4"]) key = @"audio";
-            if (!key) continue;
-            diagnostics[@"supported"] = @([diagnostics[@"supported"] unsignedIntegerValue] + 1);
-            if (!URLs[key]) URLs[key] = [NSMutableDictionary dictionary];
-            NSMutableDictionary *qualities = URLs[key];
-            NSInteger height = [quality isKindOfClass:NSString.class] ? [quality integerValue] : 0;
-            if (!qualities[url]) qualities[url] = @(MIN(MAX(height, 0), 10000) * 10000 - (NSInteger)qualities.count);
         }
+        NSString *container = [[mime componentsSeparatedByString:@";"].firstObject
+            stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        NSMutableArray<YTLDownloadStream *> *streams = nil;
+        if ([container isEqualToString:@"video/mp4"]) streams = adaptive ? video : muxed;
+        if (adaptive && [container isEqualToString:@"audio/mp4"]) streams = audio;
+        if (!streams) continue;
+
+        id label = YTLMediaObjectProperty(raw, @selector(qualityLabel)) ?: YTLMediaObjectProperty(format, @selector(qualityLabel));
+        YTLDownloadStream *stream = [YTLDownloadStream new];
+        stream.url = url;
+        stream.height = [label isKindOfClass:NSString.class] ? [label integerValue] : 0;
+        stream.defaultAudio = streams == audio && (YTLHasDefaultAudioTrack(format) || YTLHasDefaultAudioTrack(raw));
+        stream.needsAudio = streams == video;
+        [streams addObject:stream];
     }
 }
 
-NSDictionary<NSString *, NSArray<NSURL *> *> *YTLDownloadStreamURLs(NSArray *sources) {
-    NSMutableDictionary *URLs = [NSMutableDictionary dictionary];
-    NSMutableDictionary *diagnostics = [NSMutableDictionary dictionary];
+NSArray<NSArray<NSURL *> *> *YTLVideoDownloadPlans(NSArray *sources) {
+    NSMutableArray<YTLDownloadStream *> *muxed = [NSMutableArray array];
+    NSMutableArray<YTLDownloadStream *> *video = [NSMutableArray array];
+    NSMutableArray<YTLDownloadStream *> *audio = [NSMutableArray array];
     for (id source in sources) {
         id streaming = YTLMediaObjectProperty(source, @selector(streamingData));
         id raw = YTLMediaObjectProperty(streaming, @selector(streamingData)) ?: streaming;
-        id adaptiveStreams = YTLMediaObjectProperty(streaming, @selector(adaptiveStreams));
-        id formats = YTLMediaObjectProperty(raw, @selector(formatsArray));
-        id adaptiveFormats = YTLMediaObjectProperty(raw, @selector(adaptiveFormatsArray));
-        os_log(YTLDownloadLog(), "Download diagnostics source streaming=%{public}d raw=%{public}d arrays=%{public}d/%{public}d/%{public}d counts=%{public}lu/%{public}lu/%{public}lu",
-               streaming != nil, raw != nil, [adaptiveStreams isKindOfClass:NSArray.class],
-               [formats isKindOfClass:NSArray.class], [adaptiveFormats isKindOfClass:NSArray.class],
-               (unsigned long)([adaptiveStreams isKindOfClass:NSArray.class] ? [adaptiveStreams count] : 0),
-               (unsigned long)([formats isKindOfClass:NSArray.class] ? [formats count] : 0),
-               (unsigned long)([adaptiveFormats isKindOfClass:NSArray.class] ? [adaptiveFormats count] : 0));
-        YTLCollectStreams(adaptiveStreams, YES, URLs, diagnostics);
-        YTLCollectStreams(formats, NO, URLs, diagnostics);
-        YTLCollectStreams(adaptiveFormats, YES, URLs, diagnostics);
+        YTLCollectDownloadStreams(YTLMediaObjectProperty(streaming, @selector(adaptiveStreams)), YES, muxed, video, audio);
+        YTLCollectDownloadStreams(YTLMediaObjectProperty(raw, @selector(formatsArray)), NO, muxed, video, audio);
+        YTLCollectDownloadStreams(YTLMediaObjectProperty(raw, @selector(adaptiveFormatsArray)), YES, muxed, video, audio);
     }
-    os_log(YTLDownloadLog(), "Download diagnostics formats=%{public}lu directURL=%{public}lu cipher=%{public}lu validURL=%{public}lu supported=%{public}lu",
-           (unsigned long)[diagnostics[@"formats"] unsignedIntegerValue],
-           (unsigned long)[diagnostics[@"url"] unsignedIntegerValue],
-           (unsigned long)[diagnostics[@"cipher"] unsignedIntegerValue],
-           (unsigned long)[diagnostics[@"validURL"] unsignedIntegerValue],
-           (unsigned long)[diagnostics[@"supported"] unsignedIntegerValue]);
-    NSMutableDictionary *ranked = [NSMutableDictionary dictionary];
-    [URLs enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSDictionary *qualities, BOOL *stop) {
-        ranked[key] = [qualities keysSortedByValueUsingComparator:^NSComparisonResult(NSNumber *left, NSNumber *right) {
-            return [right compare:left];
-        }];
+
+    NSURL *audioURL = audio.firstObject.url;
+    for (YTLDownloadStream *stream in audio) {
+        if (!stream.defaultAudio) continue;
+        audioURL = stream.url;
+        break;
+    }
+    // Keep native URL order and prefer a single file at equal quality.
+    NSArray *candidates = audioURL ? [muxed arrayByAddingObjectsFromArray:video] : muxed;
+    candidates = [candidates sortedArrayWithOptions:NSSortStable usingComparator:^NSComparisonResult(YTLDownloadStream *left, YTLDownloadStream *right) {
+        return [@(right.height) compare:@(left.height)];
     }];
-    return ranked;
-}
-
-static BOOL YTLAppendDownloadChunk(NSURL *chunk, NSURL *destination, unsigned long long length) {
-    NSFileManager *manager = NSFileManager.defaultManager;
-    NSNumber *chunkSize = [manager attributesOfItemAtPath:chunk.path error:NULL][NSFileSize];
-    if (!chunkSize || chunkSize.unsignedLongLongValue != length) return NO;
-    if (![manager fileExistsAtPath:destination.path]) return [manager moveItemAtURL:chunk toURL:destination error:NULL];
-    NSFileHandle *reader = [NSFileHandle fileHandleForReadingFromURL:chunk error:NULL];
-    NSFileHandle *writer = [NSFileHandle fileHandleForWritingToURL:destination error:NULL];
-    if (!reader || !writer || ![writer seekToEndReturningOffset:NULL error:NULL]) return NO;
-    while (length > 0) {
-        NSData *bytes = [reader readDataUpToLength:(NSUInteger)MIN(length, 1024 * 1024) error:NULL];
-        if (!bytes.length || ![writer writeData:bytes error:NULL]) return NO;
-        length -= bytes.length;
+    NSMutableOrderedSet<NSArray<NSURL *> *> *plans = [NSMutableOrderedSet orderedSet];
+    for (YTLDownloadStream *stream in candidates) {
+        [plans addObject:stream.needsAudio ? @[stream.url, audioURL] : @[stream.url]];
     }
-    return YES;
+    return plans.array;
 }
 
-static os_log_t YTLDownloadLog(void) {
-    static os_log_t log;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{ log = os_log_create("space.noctessia.tube", "download"); });
-    return log;
-}
-
-@interface YTLDownloadRedirects : NSObject <NSURLSessionTaskDelegate>
-@end
-
-@implementation YTLDownloadRedirects
-- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
-    willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request
-            completionHandler:(void (^)(NSURLRequest *))completionHandler {
-    BOOL valid = YTLMediaURL(request.URL) != nil;
-    if (!valid) os_log(YTLDownloadLog(), "Rejected download redirect to an unsupported address");
-    completionHandler(valid ? request : nil);
-}
-@end
-
-static NSURLSession *YTLDownloadSession(void) {
-    static NSURLSession *session;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        NSURLSessionConfiguration *configuration = [NSURLSessionConfiguration ephemeralSessionConfiguration];
-        configuration.timeoutIntervalForRequest = 30;
-        configuration.URLCache = nil;
-        configuration.HTTPCookieStorage = nil;
-        session = [NSURLSession sessionWithConfiguration:configuration delegate:[YTLDownloadRedirects new] delegateQueue:nil];
-    });
-    return session;
-}
-
-static void YTLFetchStream(NSURL *url, NSURL *destination, unsigned long long offset,
-                           unsigned long long previousTotal, void (^completion)(BOOL)) {
-    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
-    if (offset) {
-        [request setValue:[NSString stringWithFormat:@"bytes=%llu-", offset] forHTTPHeaderField:@"Range"];
+static AVAssetTrack *YTLLocalTrack(AVURLAsset *asset, AVMediaType type) {
+    if (asset.hasProtectedContent) return nil;
+    for (AVAssetTrack *track in [asset tracksWithMediaType:type]) {
+        CMTime duration = track.timeRange.duration;
+        if (track.playable && CMTIME_IS_NUMERIC(duration) && CMTimeCompare(duration, kCMTimeZero) > 0) return track;
     }
-    [[YTLDownloadSession() downloadTaskWithRequest:request completionHandler:
-        ^(NSURL *location, NSURLResponse *response, NSError *error) {
-            if (error || !location || ![response isKindOfClass:NSHTTPURLResponse.class]) {
-                os_log(YTLDownloadLog(), "Stream transport failed (code %{public}ld)", (long)error.code);
-                completion(NO);
-                return;
-            }
-            NSHTTPURLResponse *http = (NSHTTPURLResponse *)response;
-            if (http.statusCode == 200 && offset == 0) {
-                NSError *moveError;
-                BOOL moved = [NSFileManager.defaultManager moveItemAtURL:location toURL:destination error:&moveError];
-                if (!moved) os_log(YTLDownloadLog(), "Could not save downloaded stream (code %{public}ld)", (long)moveError.code);
-                completion(moved);
-                return;
-            }
-            NSString *range = [http valueForHTTPHeaderField:@"Content-Range"];
-            unsigned long long start = 0, end = 0, total = 0;
-            if (http.statusCode != 206 || !range.length ||
-                sscanf(range.UTF8String, "bytes %llu-%llu/%llu", &start, &end, &total) != 3 ||
-                start != offset || end < start || end >= total || (previousTotal && total != previousTotal) ||
-                !YTLAppendDownloadChunk(location, destination, end - start + 1)) {
-                os_log(YTLDownloadLog(), "Stream response or range rejected (HTTP %{public}ld)", (long)http.statusCode);
-                completion(NO);
-                return;
-            }
-            if (end + 1 == total) completion(YES);
-            else YTLFetchStream(YTLMediaURL(http.URL) ?: url, destination, end + 1, total, completion);
-        }] resume];
+    return nil;
 }
 
-static void YTLFetchCandidates(NSArray<NSURL *> *URLs, NSURL *destination, AVMediaType mediaType,
-                               NSUInteger index, void (^finish)(BOOL)) {
-    if (index >= MIN(URLs.count, 3)) {
-        finish(NO);
-        return;
-    }
-    YTLFetchStream(URLs[index], destination, 0, 0, ^(BOOL complete) {
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            if (complete) {
-                AVURLAsset *asset = [AVURLAsset URLAssetWithURL:destination options:nil];
-                BOOL hasTracks = mediaType ? [asset tracksWithMediaType:mediaType].count > 0 :
-                    [asset tracksWithMediaType:AVMediaTypeVideo].count && [asset tracksWithMediaType:AVMediaTypeAudio].count;
-                if (!asset.hasProtectedContent && hasTracks) {
-                    finish(YES);
-                    return;
-                }
-                os_log(YTLDownloadLog(), "Downloaded candidate did not contain the required tracks");
-            }
-            [NSFileManager.defaultManager removeItemAtURL:destination error:NULL];
-            YTLFetchCandidates(URLs, destination, mediaType, index + 1, finish);
-        });
-    });
-}
-
-static BOOL YTLInsertTrack(AVMutableComposition *composition, NSURL *file, AVMediaType mediaType) {
-    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:file options:nil];
-    if (asset.hasProtectedContent) return NO;
-    AVAssetTrack *track = [asset tracksWithMediaType:mediaType].firstObject;
-    if (!track || !CMTIME_IS_NUMERIC(track.timeRange.duration) || CMTimeCompare(track.timeRange.duration, kCMTimeZero) <= 0) return NO;
-    AVMutableCompositionTrack *destination = [composition addMutableTrackWithMediaType:mediaType
-                                                                      preferredTrackID:kCMPersistentTrackID_Invalid];
-    destination.preferredTransform = track.preferredTransform;
-    return [destination insertTimeRange:track.timeRange ofTrack:track atTime:kCMTimeZero error:NULL];
-}
-
-static void YTLMuxStreams(NSURL *videoFile, NSURL *audioFile, NSURL *output, void (^finish)(BOOL)) {
+static AVAssetExportSession *YTLVideoExport(NSURL *video, NSURL *audio, NSURL *output) {
+    __attribute__((objc_precise_lifetime)) AVURLAsset *videoAsset = [AVURLAsset URLAssetWithURL:video options:nil];
+    __attribute__((objc_precise_lifetime)) AVURLAsset *audioAsset = [AVURLAsset URLAssetWithURL:audio options:nil];
+    AVAssetTrack *videoTrack = YTLLocalTrack(videoAsset, AVMediaTypeVideo);
+    AVAssetTrack *audioTrack = YTLLocalTrack(audioAsset, AVMediaTypeAudio);
+    if (!videoTrack || !audioTrack) return nil;
     AVMutableComposition *composition = [AVMutableComposition composition];
-    if (!YTLInsertTrack(composition, videoFile, AVMediaTypeVideo) ||
-        !YTLInsertTrack(composition, audioFile, AVMediaTypeAudio)) {
-        os_log(YTLDownloadLog(), "Downloaded media did not provide usable video and audio tracks");
-        finish(NO);
-        return;
-    }
-    AVAssetExportSession *export = [AVAssetExportSession exportSessionWithAsset:composition
-                                                                    presetName:AVAssetExportPresetPassthrough];
-    if (![export.supportedFileTypes containsObject:AVFileTypeMPEG4]) {
-        os_log(YTLDownloadLog(), "The downloaded tracks do not support MP4 export");
-        finish(NO);
-        return;
-    }
+    AVMutableCompositionTrack *videoOutput = [composition addMutableTrackWithMediaType:AVMediaTypeVideo preferredTrackID:kCMPersistentTrackID_Invalid];
+    AVMutableCompositionTrack *audioOutput = [composition addMutableTrackWithMediaType:AVMediaTypeAudio preferredTrackID:kCMPersistentTrackID_Invalid];
+    CMTimeRange audioRange = audioTrack.timeRange;
+    audioRange.duration = CMTimeMinimum(audioRange.duration, videoTrack.timeRange.duration);
+    if (![videoOutput insertTimeRange:videoTrack.timeRange ofTrack:videoTrack atTime:kCMTimeZero error:NULL] ||
+        ![audioOutput insertTimeRange:audioRange ofTrack:audioTrack atTime:kCMTimeZero error:NULL]) return nil;
+    videoOutput.preferredTransform = videoTrack.preferredTransform;
+    AVAssetExportSession *export = [[AVAssetExportSession alloc] initWithAsset:composition presetName:AVAssetExportPresetPassthrough];
+    if (![export.supportedFileTypes containsObject:AVFileTypeMPEG4]) return nil;
     export.outputURL = output;
     export.outputFileType = AVFileTypeMPEG4;
-    [export exportAsynchronouslyWithCompletionHandler:^{
-        if (export.status != AVAssetExportSessionStatusCompleted) {
-            os_log(YTLDownloadLog(), "MP4 export failed (code %{public}ld)", (long)export.error.code);
+    return export;
+}
+
+@interface YTLVideoTransfer : NSObject <NSURLSessionDownloadDelegate>
+@property (nonatomic, strong) NSOperationQueue *queue;
+@property (nonatomic, strong) NSURLSession *session;
+@property (nonatomic, strong) NSURLSessionDownloadTask *task;
+@property (nonatomic, strong) AVAssetExportSession *export;
+@property (nonatomic, strong) NSURL *folder;
+@property (nonatomic, strong) NSURL *output;
+@property (nonatomic, strong) NSURL *video;
+@property (nonatomic, strong) NSURL *audio;
+@property (nonatomic, copy) NSArray<NSArray<NSURL *> *> *plans;
+@property (nonatomic, copy) void (^completion)(NSURL *file);
+@property (nonatomic) NSUInteger nextPlan;
+@property (nonatomic) BOOL fetchingAudio;
+@property (nonatomic) BOOL movedDownload;
+@property (nonatomic) BOOL cancelled;
+@property (nonatomic) BOOL audioUnavailable;
+- (void)start:(NSString *)videoID;
+- (void)cancel;
+@end
+
+@implementation YTLVideoTransfer
+
+- (void)start:(NSString *)videoID {
+    if (!YTLValidVideoID(videoID)) {
+        [self finish:nil];
+        return;
+    }
+    NSFileManager *files = NSFileManager.defaultManager;
+    self.folder = [files.temporaryDirectory URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
+    if (![files createDirectoryAtURL:self.folder withIntermediateDirectories:NO attributes:nil error:NULL]) {
+        self.folder = nil;
+        [self finish:nil];
+        return;
+    }
+    self.output = [self.folder URLByAppendingPathComponent:[NSString stringWithFormat:@"YouTube-%@.mp4", videoID]];
+    self.video = [self.folder URLByAppendingPathComponent:@"video.mp4"];
+    self.audio = [self.folder URLByAppendingPathComponent:@"audio.m4a"];
+    NSURLSessionConfiguration *configuration = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+    configuration.HTTPCookieStorage = nil;
+    configuration.URLCredentialStorage = nil;
+    self.session = [NSURLSession sessionWithConfiguration:configuration delegate:self delegateQueue:self.queue];
+    [self tryNextPlan];
+}
+
+- (void)finish:(NSURL *)file {
+    NSFileManager *files = NSFileManager.defaultManager;
+    if (file) {
+        [files removeItemAtURL:self.video error:NULL];
+        [files removeItemAtURL:self.audio error:NULL];
+    } else if (self.folder) {
+        [files removeItemAtURL:self.folder error:NULL];
+    }
+    [self.session finishTasksAndInvalidate];
+    self.session = nil;
+    void (^completion)(NSURL *) = self.completion;
+    self.completion = nil;
+    if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(file); });
+}
+
+- (void)cancel {
+    self.cancelled = YES;
+    [self.task cancel];
+    [self.export cancelExport];
+}
+
+- (void)tryNextPlan {
+    while (self.audioUnavailable && self.nextPlan < self.plans.count && self.plans[self.nextPlan].count > 1) self.nextPlan++;
+    if (self.cancelled || self.nextPlan == self.plans.count) {
+        [self finish:nil];
+        return;
+    }
+    for (NSURL *file in @[self.video, self.output]) [NSFileManager.defaultManager removeItemAtURL:file error:NULL];
+    self.fetchingAudio = NO;
+    [self download:self.plans[self.nextPlan++].firstObject];
+}
+
+- (void)download:(NSURL *)url {
+    self.movedDownload = NO;
+    self.task = [self.session downloadTaskWithURL:url];
+    [self.task resume];
+}
+
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task willPerformHTTPRedirection:(NSHTTPURLResponse *)response
+        newRequest:(NSURLRequest *)request completionHandler:(void (^)(NSURLRequest *))completionHandler {
+    completionHandler(YTLDirectMediaURL(request.URL) ? request : nil);
+}
+
+- (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)task didFinishDownloadingToURL:(NSURL *)location {
+    NSHTTPURLResponse *response = (NSHTTPURLResponse *)task.response;
+    if (self.cancelled || ![response isKindOfClass:NSHTTPURLResponse.class] || response.statusCode != 200 ||
+        !YTLDirectMediaURL(response.URL)) return;
+    NSURL *destination = self.fetchingAudio ? self.audio : self.video;
+    self.movedDownload = [NSFileManager.defaultManager moveItemAtURL:location toURL:destination error:NULL];
+}
+
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+    self.task = nil;
+    if (self.cancelled) {
+        [self finish:nil];
+        return;
+    }
+    NSArray<NSURL *> *plan = self.plans[self.nextPlan - 1];
+    if (error || !self.movedDownload) {
+        // All adaptive plans share the chosen audio track. Try the independent MP4s if it fails.
+        if (self.fetchingAudio) self.audioUnavailable = YES;
+        [self tryNextPlan];
+        return;
+    }
+    if (plan.count == 1) {
+        AVURLAsset *asset = [AVURLAsset URLAssetWithURL:self.video options:nil];
+        if (YTLLocalTrack(asset, AVMediaTypeVideo) && YTLLocalTrack(asset, AVMediaTypeAudio) &&
+            [NSFileManager.defaultManager moveItemAtURL:self.video toURL:self.output error:NULL]) {
+            [self finish:self.output];
+        } else {
+            [self tryNextPlan];
         }
-        finish(export.status == AVAssetExportSessionStatusCompleted);
+        return;
+    }
+    if (!self.fetchingAudio && ![NSFileManager.defaultManager fileExistsAtPath:self.audio.path]) {
+        self.fetchingAudio = YES;
+        [self download:plan.lastObject];
+        return;
+    }
+    self.export = YTLVideoExport(self.video, self.audio, self.output);
+    if (!self.export) {
+        [self tryNextPlan];
+        return;
+    }
+    [self.export exportAsynchronouslyWithCompletionHandler:^{
+        [self.queue addOperationWithBlock:^{
+            BOOL finished = self.export.status == AVAssetExportSessionStatusCompleted;
+            self.export = nil;
+            if (self.cancelled || !finished) {
+                [self tryNextPlan];
+            } else {
+                [self finish:self.output];
+            }
+        }];
     }];
 }
+@end
 
-static void YTLDownloadTracks(NSArray<NSURL *> *video, NSArray<NSURL *> *audio, NSURL *output, void (^finish)(BOOL)) {
-    NSURL *directory = output.URLByDeletingLastPathComponent;
-    NSURL *videoFile = [directory URLByAppendingPathComponent:@"video.mp4"];
-    NSURL *audioFile = [directory URLByAppendingPathComponent:@"audio.m4a"];
-    void (^finishTracks)(BOOL) = ^(BOOL success) {
-        [NSFileManager.defaultManager removeItemAtURL:videoFile error:NULL];
-        [NSFileManager.defaultManager removeItemAtURL:audioFile error:NULL];
-        finish(success);
+dispatch_block_t YTLStartVideoDownload(NSArray<NSArray<NSURL *> *> *plans, NSString *videoID,
+                                       void (^completion)(NSURL *file)) {
+    YTLVideoTransfer *transfer = [YTLVideoTransfer new];
+    transfer.plans = plans;
+    transfer.completion = completion;
+    transfer.queue = [NSOperationQueue new];
+    transfer.queue.maxConcurrentOperationCount = 1;
+    [transfer.queue addOperationWithBlock:^{ [transfer start:videoID]; }];
+    __weak YTLVideoTransfer *activeTransfer = transfer;
+    return ^{
+        YTLVideoTransfer *job = activeTransfer;
+        [job.queue addOperationWithBlock:^{ [job cancel]; }];
     };
-    dispatch_group_t transfers = dispatch_group_create();
-    __block BOOL videoComplete = NO;
-    __block BOOL audioComplete = NO;
-    dispatch_group_enter(transfers);
-    YTLFetchCandidates(video, videoFile, AVMediaTypeVideo, 0, ^(BOOL complete) {
-        videoComplete = complete;
-        dispatch_group_leave(transfers);
-    });
-    dispatch_group_enter(transfers);
-    YTLFetchCandidates(audio, audioFile, AVMediaTypeAudio, 0, ^(BOOL complete) {
-        audioComplete = complete;
-        dispatch_group_leave(transfers);
-    });
-    dispatch_group_notify(transfers, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        if (videoComplete && audioComplete) YTLMuxStreams(videoFile, audioFile, output, finishTracks);
-        else finishTracks(NO);
-    });
 }
 
-void YTLDownloadVideo(NSArray *sources, NSString *videoID,
-                      void (^completion)(NSURL *file, YTLVideoDownloadStatus status)) {
-    if (!sources.count) {
-        os_log(YTLDownloadLog(), "No matching playback data for download");
-        completion(nil, YTLVideoDownloadNoPlaybackData);
-        return;
-    }
-    NSDictionary<NSString *, NSArray<NSURL *> *> *streams = YTLDownloadStreamURLs(sources);
-    NSArray<NSURL *> *muxed = streams[@"muxed"], *video = streams[@"video"], *audio = streams[@"audio"];
-    os_log(YTLDownloadLog(), "Download candidates (video %{public}lu, audio %{public}lu, combined %{public}lu)",
-           (unsigned long)video.count, (unsigned long)audio.count, (unsigned long)muxed.count);
-    if (!muxed.count && (!video.count || !audio.count)) {
-        completion(nil, YTLVideoDownloadNoStreams);
-        return;
-    }
-
-    NSFileManager *manager = NSFileManager.defaultManager;
-    NSURL *directory = [manager.temporaryDirectory URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
-    if (![manager createDirectoryAtURL:directory withIntermediateDirectories:NO attributes:nil error:NULL]) {
-        completion(nil, YTLVideoDownloadFailed);
-        return;
-    }
-    NSString *name = YTLValidVideoID(videoID) ? videoID : @"YouTube";
-    NSURL *output = [directory URLByAppendingPathComponent:[name stringByAppendingPathExtension:@"mp4"]];
-    void (^finish)(BOOL) = ^(BOOL success) {
-        if (!success) [manager removeItemAtURL:directory error:NULL];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            completion(success ? output : nil, success ? YTLVideoDownloadSuccess : YTLVideoDownloadFailed);
-        });
-    };
-    if (!video.count || !audio.count) {
-        YTLFetchCandidates(muxed, output, nil, 0, finish);
-        return;
-    }
-
-    YTLDownloadTracks(video, audio, output, ^(BOOL complete) {
-        if (complete || !muxed.count) {
-            finish(complete);
-            return;
-        }
-        [manager removeItemAtURL:output error:NULL];
-        YTLFetchCandidates(muxed, output, nil, 0, finish);
-    });
-}
-
-void YTLDownloadWatchAsset(AVAsset *asset, NSTimeInterval duration, NSArray *sources, NSString *videoID,
-                           void (^completion)(NSURL *file, YTLVideoDownloadStatus status)) {
-    if (!asset) {
-        os_log(YTLDownloadLog(), "Native download: no playback asset");
-        YTLDownloadVideo(sources, videoID, completion);
-        return;
-    }
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        double expectedDuration = duration;
-        if (!isfinite(expectedDuration) || expectedDuration <= 0) expectedDuration = CMTimeGetSeconds(asset.duration);
-        if (!isfinite(expectedDuration) || expectedDuration <= 0) {
-            os_log(YTLDownloadLog(), "Native download: duration unavailable");
-            dispatch_async(dispatch_get_main_queue(), ^{ YTLDownloadVideo(sources, videoID, completion); });
-            return;
-        }
-        NSFileManager *manager = NSFileManager.defaultManager;
-        NSURL *directory = [manager.temporaryDirectory URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
-        NSURL *file = [directory URLByAppendingPathComponent:[videoID stringByAppendingPathExtension:@"mp4"]];
-        void (^finish)(BOOL) = ^(BOOL success) {
-            if (!success) [manager removeItemAtURL:directory error:NULL];
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (success) completion(file, YTLVideoDownloadSuccess);
-                else YTLDownloadVideo(sources, videoID, completion);
-            });
-        };
-        AVAssetExportSession *session = [[AVAssetExportSession alloc] initWithAsset:asset presetName:AVAssetExportPresetPassthrough];
-        if (![session.supportedFileTypes containsObject:AVFileTypeMPEG4]) {
-            session = [[AVAssetExportSession alloc] initWithAsset:asset presetName:AVAssetExportPresetHighestQuality];
-        }
-        if (![session.supportedFileTypes containsObject:AVFileTypeMPEG4]) {
-            os_log(YTLDownloadLog(), "Native download: asset has no MP4 export preset");
-            finish(NO);
-            return;
-        }
-        if (![manager createDirectoryAtURL:directory withIntermediateDirectories:NO attributes:nil error:NULL]) {
-            finish(NO);
-            return;
-        }
-        session.outputFileType = AVFileTypeMPEG4;
-        session.outputURL = file;
-        os_log(YTLDownloadLog(), "Native download: starting full export");
-        // The default time range exports from the start through the end of the asset.
-        [session exportAsynchronouslyWithCompletionHandler:^{
-            BOOL complete = session.status == AVAssetExportSessionStatusCompleted;
-            if (complete) {
-                AVURLAsset *saved = [AVURLAsset URLAssetWithURL:file options:nil];
-                for (AVMediaType type in @[AVMediaTypeVideo, AVMediaTypeAudio]) {
-                    AVAssetTrack *track = [saved tracksWithMediaType:type].firstObject;
-                    if (!track) { complete = NO; break; }
-                    double start = CMTimeGetSeconds(track.timeRange.start);
-                    double end = CMTimeGetSeconds(CMTimeRangeGetEnd(track.timeRange));
-                    double tolerance = MIN(0.5, expectedDuration * 0.05);
-                    if (!isfinite(start) || !isfinite(end) || fabs(start) > tolerance || fabs(expectedDuration - end) > tolerance)
-                        complete = NO;
-                }
-            }
-            os_log(YTLDownloadLog(), "Native full export status=%{public}ld complete=%{public}d", (long)session.status, complete);
-            finish(complete);
-        }];
-    });
+void YTLRemoveVideoDownload(NSURL *file) {
+    if (file) [NSFileManager.defaultManager removeItemAtURL:file.URLByDeletingLastPathComponent error:NULL];
 }

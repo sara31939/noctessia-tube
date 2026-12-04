@@ -24,8 +24,11 @@
 @property (nonatomic, strong) id playerData;
 @property (nonatomic, strong) id streamingData;
 @property (nonatomic, strong) NSArray *formatsArray;
+@property (nonatomic, strong) NSArray *adaptiveFormatsArray;
 @property (nonatomic, strong) NSArray *adaptiveStreams;
 @property (nonatomic, strong) id formatStream;
+@property (nonatomic, strong) id audioTrack;
+@property (nonatomic) BOOL audioIsDefault;
 @property (nonatomic, copy) NSString *mimeType;
 @property (nonatomic, copy) NSString *qualityLabel;
 @property (nonatomic, copy) NSString *URL;
@@ -37,22 +40,7 @@
 
 static void testPlaybackStreams(void) {
     NSString *videoID = @"dQw4w9WgXcQ";
-    TestPlaybackSource *videoFormat = [TestPlaybackSource new];
-    videoFormat.mimeType = @"video/mp4; codecs=\"hvc1\"";
-    videoFormat.URL = @"https://r2.googlevideo.com/videoplayback?itag=137";
-    TestPlaybackSource *resolvedVideo = [TestPlaybackSource new];
-    resolvedVideo.formatStream = videoFormat;
-    resolvedVideo.URL = @"https://r1.googlevideo.com/videoplayback?itag=137";
-    TestPlaybackSource *audioFormat = [TestPlaybackSource new];
-    audioFormat.URL = @"https://r1.googlevideo.com/videoplayback?itag=140&mime=audio%2Fmp4";
-    TestPlaybackSource *untrustedMuxed = [TestPlaybackSource new];
-    untrustedMuxed.mimeType = @"video/mp4";
-    untrustedMuxed.URL = @"https://googlevideo.com.example.com/video.mp4";
-    TestPlaybackSource *rawData = [TestPlaybackSource new];
-    rawData.formatsArray = @[untrustedMuxed];
     TestPlaybackSource *streaming = [TestPlaybackSource new];
-    streaming.streamingData = rawData;
-    streaming.adaptiveStreams = @[resolvedVideo, audioFormat];
     TestPlaybackSource *matching = [TestPlaybackSource new];
     matching.videoId = videoID;
     TestPlaybackSource *wrapper = [TestPlaybackSource new];
@@ -63,14 +51,50 @@ static void testPlaybackStreams(void) {
 
     NSArray *sources = YTLPlaybackSourcesForVideo(@[stale, wrapper, wrapper], videoID);
     NSCAssert(([sources isEqual:@[matching, wrapper]]), @"Keep the matching native wrapper and data only once");
-    NSDictionary<NSString *, NSArray<NSURL *> *> *streams = YTLDownloadStreamURLs(sources);
-    NSArray *expectedVideo = @[[NSURL URLWithString:resolvedVideo.URL], [NSURL URLWithString:videoFormat.URL]];
-    NSCAssert([streams[@"video"] isEqual:expectedVideo], @"Keep the resolved video and its direct fallback in order");
-    NSCAssert([streams[@"audio"].firstObject isEqual:[NSURL URLWithString:audioFormat.URL]], @"Accept MP4 audio identified in the URL");
-    NSCAssert(!streams[@"muxed"], @"Ignore URLs outside the media host");
-    YTLDownloadVideo(@[matching], videoID, ^(NSURL *file, YTLVideoDownloadStatus status) {
-        NSCAssert(!file && status == YTLVideoDownloadNoStreams, @"Report missing MP4 streams separately");
-    });
+}
+
+static TestPlaybackSource *stream(NSString *url, NSString *mime, NSString *quality) {
+    TestPlaybackSource *format = [TestPlaybackSource new];
+    format.URL = url;
+    format.mimeType = mime;
+    format.qualityLabel = quality;
+    return format;
+}
+
+static void testDownloadPlans(void) {
+    NSString *videoID = @"dQw4w9WgXcQ";
+    TestPlaybackSource *response = [TestPlaybackSource new];
+    response.videoId = videoID;
+    TestPlaybackSource *streaming = [TestPlaybackSource new];
+    response.streamingData = streaming;
+    TestPlaybackSource *mp4 = stream(@"https://r1.googlevideo.com/muxed?mime=video%2Fmp4", nil, @"720p");
+    TestPlaybackSource *invalidHost = stream(@"https://r1.googlevideo.com.example.org/muxed", @"video/mp4", @"2160p");
+    TestPlaybackSource *insecure = stream(@"http://r1.googlevideo.com/muxed", @"video/mp4", @"2160p");
+    TestPlaybackSource *credentials = stream(@"https://user@r1.googlevideo.com/muxed", @"video/mp4", @"2160p");
+    streaming.formatsArray = @[mp4, invalidHost, insecure, credentials];
+
+    TestPlaybackSource *video = stream(@"https://r1.googlevideo.com/video", @"video/mp4; codecs=\"avc1.640028\"", @"1080p");
+    TestPlaybackSource *wrapped = stream(video.URL, nil, nil);
+    wrapped.formatStream = video;
+    TestPlaybackSource *alternateAudio = stream(@"https://r1.googlevideo.com/alternate", @"audio/mp4", nil);
+    TestPlaybackSource *audio = stream(@"https://r1.googlevideo.com/audio", @"audio/mp4", nil);
+    TestPlaybackSource *defaultTrack = [TestPlaybackSource new];
+    defaultTrack.audioIsDefault = YES;
+    audio.audioTrack = defaultTrack;
+    TestPlaybackSource *webm = stream(@"https://r1.googlevideo.com/webm", @"video/webm", @"2160p");
+    streaming.adaptiveStreams = @[wrapped, alternateAudio, audio];
+    streaming.adaptiveFormatsArray = @[webm, video];
+
+    NSArray *plans = YTLVideoDownloadPlans(YTLPlaybackSourcesForVideo(@[response], videoID));
+    NSArray *expected = @[@[[NSURL URLWithString:video.URL], [NSURL URLWithString:audio.URL]], @[[NSURL URLWithString:mp4.URL]]];
+    NSCAssert([plans isEqualToArray:expected], @"Prefer higher quality, keep fallback MP4, and use the default audio track only once");
+    NSCAssert(YTLVideoDownloadPlans(YTLPlaybackSourcesForVideo(@[response], @"aaaaaaaaaaa")).count == 0,
+              @"Media for a different video must never be selected");
+
+    streaming.adaptiveStreams = nil;
+    NSCAssert([YTLVideoDownloadPlans(@[response]) isEqualToArray:@[expected.lastObject]], @"Do not offer a video-only variant");
+    streaming.formatsArray = @[invalidHost, insecure, credentials];
+    NSCAssert(YTLVideoDownloadPlans(@[response]).count == 0, @"Only use directly playable HTTPS MP4 URLs");
 }
 
 int main(void) {
@@ -81,14 +105,8 @@ int main(void) {
         NSCAssert([YTLMediaObjectProperty([LegacyPlayer new], getter) isEqual:@"legacy response"],
                   @"Compatible getter must still return its value");
 
-        __block NSUInteger callbacks = 0;
-        YTLDownloadVideo(@[], @"dQw4w9WgXcQ", ^(NSURL *file, YTLVideoDownloadStatus status) {
-            NSCAssert(file == nil && status == YTLVideoDownloadNoPlaybackData,
-                      @"Missing playback data must report an unavailable file");
-            callbacks++;
-        });
-        NSCAssert(callbacks == 1, @"An unavailable download must complete once");
         testPlaybackStreams();
+        testDownloadPlans();
     }
     return 0;
 }

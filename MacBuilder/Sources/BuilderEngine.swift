@@ -82,7 +82,10 @@ struct BuilderEngine: Sendable {
         guard Set(normalizedPackages.map(\.lastPathComponent)).count == normalizedPackages.count else {
             throw BuildError.message("同じファイル名の .deb が複数あります。ファイル名を区別してください。")
         }
-        var arguments = ["-i", normalizedBase.path, "-o", staged.path, "-u", "-w", "-e"]
+        let privacy = directory.appendingPathComponent("download-privacy.plist")
+        let descriptions = ["NSPhotoLibraryAddUsageDescription": "Save downloaded videos to Photos."]
+        try PropertyListSerialization.data(fromPropertyList: descriptions, format: .xml, options: 0).write(to: privacy)
+        var arguments = ["-i", normalizedBase.path, "-o", staged.path, "-u", "-w", "-e", "-l", privacy.path]
         let displayName = request.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         if !displayName.isEmpty { arguments += ["-n=\(displayName)"] }
         if !bundleID.isEmpty { arguments += ["-b", bundleID] }

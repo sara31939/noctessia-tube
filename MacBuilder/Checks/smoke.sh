@@ -16,10 +16,12 @@ touch "$fixture/ytlite.deb"
 cat > "$fixture/mock-cyan" <<'MOCK'
 #!/bin/bash
 set -euo pipefail
-[[ "$#" == 12 && "$1" == '-i' && "$3" == '-o' ]]
-[[ "$5" == '-u' && "$6" == '-w' && "$7" == '-e' ]]
-[[ "$8" == '-n=テスト アプリ' && "$9" == '-b' && "${10}" == 'space.noctessia.test' ]]
-[[ "${11}" == '-f' && "${12}" == */ytlite.deb ]]
+[[ "$#" == 14 && "$1" == '-i' && "$3" == '-o' ]] || exit 2
+[[ "$5" == '-u' && "$6" == '-w' && "$7" == '-e' && "$8" == '-l' ]] || exit 2
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :NSPhotoLibraryAddUsageDescription' "$9")" == 'Save downloaded videos to Photos.' ]] || exit 2
+python3 -c 'import sys, unicodedata; sys.exit(unicodedata.normalize("NFC", sys.argv[1]) != "-n=テスト アプリ")' "${10}" || exit 2
+[[ "${11}" == '-b' && "${12}" == 'space.noctessia.test' ]] || exit 2
+[[ "${13}" == '-f' && "${14}" == */ytlite.deb ]] || exit 2
 cp "$2" "$4"
 MOCK
 cat > "$fixture/failing-cyan" <<'MOCK'

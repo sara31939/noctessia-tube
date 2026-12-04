@@ -2,20 +2,14 @@
 
 id YTLMediaObjectProperty(id object, SEL getter);
 NSArray *YTLPlaybackSourcesForVideo(NSArray *responses, NSString *videoID);
-NSDictionary<NSString *, NSArray<NSURL *> *> *YTLDownloadStreamURLs(NSArray *sources);
 void YTLSkipSponsorSegment(id player, NSString *videoID, NSTimeInterval time,
                            NSTimeInterval duration, void (^seek)(NSTimeInterval));
 
-typedef NS_ENUM(NSInteger, YTLVideoDownloadStatus) {
-    YTLVideoDownloadSuccess,
-    YTLVideoDownloadNoPlaybackData,
-    YTLVideoDownloadNoStreams,
-    YTLVideoDownloadFailed
-};
+// Each plan contains an MP4 with its own audio, or a video URL followed by an audio URL.
+NSArray<NSArray<NSURL *> *> *YTLVideoDownloadPlans(NSArray *sources);
 
-void YTLDownloadVideo(NSArray *sources, NSString *videoID,
-                      void (^completion)(NSURL *file, YTLVideoDownloadStatus status));
-
-@class AVAsset;
-void YTLDownloadWatchAsset(AVAsset *asset, NSTimeInterval duration, NSArray *sources, NSString *videoID,
-                           void (^completion)(NSURL *file, YTLVideoDownloadStatus status));
+// Completion runs on the main queue. A successful result owns one temporary folder.
+// The returned block cancels an active transfer or export.
+dispatch_block_t YTLStartVideoDownload(NSArray<NSArray<NSURL *> *> *plans, NSString *videoID,
+                                       void (^completion)(NSURL *file));
+void YTLRemoveVideoDownload(NSURL *file);

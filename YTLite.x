@@ -1,6 +1,5 @@
 #import "YTLite.h"
-#import <AVFoundation/AVFoundation.h>
-#import <os/log.h>
+#import "Utils/YTLFeedAds.h"
 #import "Utils/YTLMediaFeatures.h"
 #import <objc/message.h>
 #import "../protobuf/objectivec/GPBDescriptor.h"
@@ -29,7 +28,8 @@ static NSArray *watchResponseSourcesForVideo(YTPlayerViewController *player, NSS
         objc_getAssociatedObject(player, &watchPlaybackResponseKey),
         YTLMediaObjectProperty(activePlayback, @selector(playerResponse)),
         YTLMediaObjectProperty(activePlayback, @selector(video)),
-        YTLMediaObjectProperty(player, @selector(playerResponse))
+        YTLMediaObjectProperty(player, @selector(playerResponse)),
+        YTLMediaObjectProperty(active, @selector(video))
     };
     NSMutableArray *availableResponses = [NSMutableArray array];
     for (NSUInteger index = 0; index < sizeof(responses) / sizeof(responses[0]); index++) {
@@ -87,20 +87,6 @@ static BOOL YTLIsPremiumOfferIdentifier(NSString *identifier) {
         [name containsString:@"get_youtube_premium"];
 }
 
-static BOOL YTLIsAdElement(YTIElementRenderer *renderer) {
-    if (renderer.hasCompatibilityOptions && renderer.compatibilityOptions.hasAdLoggingData) return YES;
-
-    static NSSet<NSString *> *adLayouts;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        adLayouts = [NSSet setWithArray:@[@"brand_promo", @"brand_video_shelf", @"feed_ad_metadata",
-                                          @"grid_ads_image_layout", @"text_search_ad",
-                                          @"product_carousel", @"product_engagement_panel", @"product_item",
-                                          @"video_display_full_layout", @"video_display_full_buttoned_layout"]];
-    });
-    return renderer && [adLayouts containsObject:renderer.description];
-}
-
 %hook YTIElementRenderer
 // Companion ads can open a sponsor panel while the main video keeps playing.
 - (id)companionAd { return ytlBool(@"noAds") ? nil : %orig; }
@@ -121,23 +107,6 @@ static BOOL YTLIsAdElement(YTIElementRenderer *renderer) {
 }
 %end
 
-static BOOL YTLIsAdEntry(id entry) {
-    if ([entry isKindOfClass:%c(YTIElementRenderer)]) return YTLIsAdElement(entry);
-
-    const SEL adFlags[] = {
-        @selector(hasPromotedVideoRenderer), @selector(hasCompactPromotedVideoRenderer),
-        @selector(hasPromotedVideoInlineMutedRenderer), @selector(hasAdSlotRenderer),
-        @selector(hasDisplayAdRenderer), @selector(hasPromotedSparklesWebRenderer),
-        @selector(hasPromotedSparklesTextSearchRenderer)
-    };
-    for (NSUInteger index = 0; index < sizeof(adFlags) / sizeof(adFlags[0]); index++) {
-        SEL flag = adFlags[index];
-        if ([entry respondsToSelector:flag] && ((BOOL (*)(id, SEL))objc_msgSend)(entry, flag)) return YES;
-    }
-    id renderer = [entry respondsToSelector:@selector(elementRenderer)] ? [entry elementRenderer] : nil;
-    return [renderer isKindOfClass:%c(YTIElementRenderer)] && YTLIsAdElement(renderer);
-}
-
 static BOOL YTLIsPremiumOfferEntry(id entry) {
     id renderer = [entry isKindOfClass:%c(YTIElementRenderer)] ? entry :
         ([entry respondsToSelector:@selector(elementRenderer)] ? [entry elementRenderer] : nil);
@@ -146,9 +115,9 @@ static BOOL YTLIsPremiumOfferEntry(id entry) {
     return name.length <= 96 && YTLIsPremiumOfferIdentifier(name);
 }
 
-static NSIndexSet *YTLAdEntryIndexes(NSArray *entries) {
+static NSIndexSet *YTLAdEntryIndexes(NSArray *entries, BOOL removeAds) {
     return [entries indexesOfObjectsPassingTest:^BOOL(id entry, NSUInteger index, BOOL *stop) {
-        return YTLIsPremiumOfferEntry(entry) || (ytlBool(@"noAds") && YTLIsAdEntry(entry));
+        return YTLIsPremiumOfferEntry(entry) || (removeAds && YTLIsAdEntry(entry));
     }];
 }
 
@@ -160,16 +129,17 @@ static NSIndexSet *YTLAdEntryIndexes(NSArray *entries) {
     }
 
     NSArray<YTISectionListSupportedRenderers *> *sections = model.contentsArray;
+    BOOL removeAds = ytlBool(@"noAds");
     NSMutableIndexSet *adSections = [NSMutableIndexSet indexSet];
     YTISectionListRenderer *filteredModel = nil;
     for (NSUInteger index = 0; index < sections.count; index++) {
         YTISectionListSupportedRenderers *section = sections[index];
-        if (YTLIsPremiumOfferEntry(section) || (ytlBool(@"noAds") && YTLIsAdEntry(section))) {
+        if (YTLIsPremiumOfferEntry(section) || (removeAds && YTLIsAdEntry(section))) {
             [adSections addIndex:index];
             continue;
         }
         NSArray *items = section.itemSectionRenderer.contentsArray;
-        NSIndexSet *adItems = YTLAdEntryIndexes(items);
+        NSIndexSet *adItems = YTLAdEntryIndexes(items, removeAds);
         if (adItems.count == 0) continue;
         if (adItems.count == items.count) {
             [adSections addIndex:index];
@@ -178,11 +148,31 @@ static NSIndexSet *YTLAdEntryIndexes(NSArray *entries) {
             [filteredModel.contentsArray[index].itemSectionRenderer.contentsArray removeObjectsAtIndexes:adItems];
         }
     }
-    if (adSections.count && adSections.count < sections.count) {
+    if (adSections.count) {
         if (!filteredModel) filteredModel = [model copy];
         [filteredModel.contentsArray removeObjectsAtIndexes:adSections];
     }
     %orig(filteredModel ?: model);
+}
+%end
+
+// The feed can add entries after the section list has been loaded.
+%hook YTArraySectionViewModel
+- (instancetype)initWithEntries:(NSArray *)entries {
+    return %orig(YTLFeedEntriesByRemovingAds(entries, ytlBool(@"noAds")));
+}
+
+- (instancetype)initWithTransform:(id)transform entries:(NSArray *)entries {
+    return %orig(transform, YTLFeedEntriesByRemovingAds(entries, ytlBool(@"noAds")));
+}
+
+- (void)insertEntries:(NSArray *)entries atIndex:(NSUInteger)index {
+    NSArray *filtered = YTLFeedEntriesByRemovingAds(entries, ytlBool(@"noAds"));
+    if (filtered == entries || filtered.count) %orig(filtered, index);
+}
+
+- (void)replaceEntry:(id)oldEntry withEntry:(id)newEntry {
+    if (!ytlBool(@"noAds") || !YTLIsAdEntry(newEntry)) %orig;
 }
 %end
 
@@ -397,7 +387,178 @@ static id YTLFilterReelModel(id model) {
 }
 %end
 
+@interface YTLVideoFileExport : NSObject <UIDocumentPickerDelegate>
+@property(nonatomic, strong) NSURL *file;
+@end
+
+@implementation YTLVideoFileExport
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    YTLRemoveVideoDownload(self.file);
+    self.file = nil;
+}
+
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
+    YTLRemoveVideoDownload(self.file);
+    self.file = nil;
+}
+
+- (void)dealloc { YTLRemoveVideoDownload(self.file); }
+@end
+
+static UIViewController *YTLDownloadPresenter(void) {
+    return [%c(YTUIUtils) topViewControllerForPresenting];
+}
+
+static void YTLExportVideoToFiles(NSURL *file) {
+    UIViewController *presenter = YTLDownloadPresenter();
+    if (!presenter.viewIfLoaded.window || presenter.presentedViewController) {
+        YTLRemoveVideoDownload(file);
+        return;
+    }
+    UIDocumentPickerViewController *picker;
+    if (@available(iOS 14.0, *)) {
+        picker = [[UIDocumentPickerViewController alloc] initForExportingURLs:@[file] asCopy:YES];
+    } else {
+        picker = [[UIDocumentPickerViewController alloc] initWithURL:file inMode:UIDocumentPickerModeExportToService];
+    }
+    YTLVideoFileExport *export = [YTLVideoFileExport new];
+    export.file = file;
+    picker.delegate = export;
+    objc_setAssociatedObject(picker, @selector(documentPickerWasCancelled:), export, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [presenter presentViewController:picker animated:YES completion:nil];
+}
+
+static void YTLVideoToast(NSString *message, UIResponder *responder) {
+    [[%c(YTToastResponderEvent) eventWithMessage:LOC(message) firstResponder:responder] send];
+}
+
+static void YTLWriteVideoToPhotos(NSURL *file) {
+    [PHPhotoLibrary.sharedPhotoLibrary performChanges:^{
+        [PHAssetChangeRequest creationRequestForAssetFromVideoAtFileURL:file];
+    } completionHandler:^(BOOL success, NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (success) {
+                YTLRemoveVideoDownload(file);
+                YTLVideoToast(@"Saved", YTLDownloadPresenter());
+            } else {
+                YTLVideoToast(@"VideoPhotoSaveFailed", YTLDownloadPresenter());
+                YTLExportVideoToFiles(file);
+            }
+        });
+    }];
+}
+
+static void YTLSaveDownloadedVideo(NSURL *file, BOOL toPhotos) {
+    if (!toPhotos) {
+        YTLExportVideoToFiles(file);
+        return;
+    }
+    id usage = [NSBundle.mainBundle objectForInfoDictionaryKey:@"NSPhotoLibraryAddUsageDescription"];
+    if (![usage isKindOfClass:NSString.class] || ![usage length]) {
+        YTLVideoToast(@"VideoPhotoPermission", YTLDownloadPresenter());
+        YTLExportVideoToFiles(file);
+        return;
+    }
+    if (@available(iOS 14.0, *)) {
+        [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelAddOnly handler:^(PHAuthorizationStatus status) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (status == PHAuthorizationStatusAuthorized || status == PHAuthorizationStatusLimited) {
+                    YTLWriteVideoToPhotos(file);
+                } else {
+                    YTLVideoToast(@"VideoPhotoPermission", YTLDownloadPresenter());
+                    YTLExportVideoToFiles(file);
+                }
+            });
+        }];
+    } else {
+        YTLWriteVideoToPhotos(file);
+    }
+}
+
+@interface YTMainAppControlsOverlayView (YTLVideoDownloads)
+@property(nonatomic, strong) UIButton *ytlVideoDownloadButton;
+- (void)ytlUpdateDownloadButtonVisible:(BOOL)visible;
+- (void)ytlDownloadCurrentVideo:(UIButton *)sender;
+@end
+
 %hook YTMainAppControlsOverlayView
+%property (nonatomic, strong) UIButton *ytlVideoDownloadButton;
+
+- (void)layoutSubviews {
+    %orig;
+    if ([self respondsToSelector:@selector(isOverlayVisible)]) {
+        BOOL visible = ((BOOL (*)(id, SEL))objc_msgSend)(self, @selector(isOverlayVisible));
+        [self ytlUpdateDownloadButtonVisible:visible];
+    }
+}
+
+%new
+- (void)ytlUpdateDownloadButtonVisible:(BOOL)visible {
+    YTPlayerViewController *player = self.playerViewController;
+    BOOL leftToRight = self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionLeftToRight;
+    CGRect area = UIEdgeInsetsInsetRect(self.bounds, self.safeAreaInsets);
+    BOOL show = visible && CGRectGetWidth(area) >= 200 && CGRectGetHeight(area) >= 100 &&
+        !ytlBool(@"noPlayerDownloadButton") && player.contentVideoID.length &&
+        (!([player respondsToSelector:@selector(isPlayingAd)] && player.isPlayingAd));
+    UIButton *button = self.ytlVideoDownloadButton;
+    if (show && !button) {
+        button = [UIButton buttonWithType:UIButtonTypeSystem];
+        [button setImage:[UIImage systemImageNamed:@"arrow.down.to.line"] forState:UIControlStateNormal];
+        button.accessibilityLabel = LOC(@"SaveVideoFile");
+        button.accessibilityIdentifier = @"Noctessia.VideoDownload";
+        button.tintColor = UIColor.whiteColor;
+        button.backgroundColor = [UIColor colorWithWhite:0 alpha:0.55];
+        button.layer.cornerRadius = 22.0;
+        [button addTarget:self action:@selector(ytlDownloadCurrentVideo:) forControlEvents:UIControlEventTouchUpInside];
+        [self addSubview:button];
+        self.ytlVideoDownloadButton = button;
+    }
+    button.hidden = !show;
+    if (show) {
+        CGFloat x = leftToRight ? CGRectGetMinX(area) + 12 : CGRectGetMaxX(area) - 56;
+        button.frame = CGRectMake(x, CGRectGetMidY(area) - 22, 44, 44);
+    }
+}
+
+%new
+- (void)ytlDownloadCurrentVideo:(UIButton *)sender {
+    YTPlayerViewController *player = self.playerViewController;
+    NSString *videoID = [player.contentVideoID copy];
+    if (!self.window || !videoID.length || ([player respondsToSelector:@selector(isPlayingAd)] && player.isPlayingAd)) return;
+    NSArray *sources = watchResponseSourcesForVideo(player, videoID);
+    NSArray *plans = YTLVideoDownloadPlans(sources);
+    if (plans.count == 0) {
+        YTLVideoToast(sources.count ? @"VideoDownloadNoStreams" : @"VideoDownloadNoPlaybackData", player);
+        return;
+    }
+    UIViewController *presenter = YTLDownloadPresenter();
+    if (!presenter.viewIfLoaded.window || presenter.presentedViewController) return;
+
+    BOOL toPhotos = ytlBool(@"saveDownloadsToPhotos");
+    UIAlertController *progress = [UIAlertController alertControllerWithTitle:LOC(@"VideoDownloadInProgress")
+                                                                      message:nil preferredStyle:UIAlertControllerStyleAlert];
+    __block dispatch_block_t cancelDownload;
+    __block BOOL cancelled = NO;
+    [progress addAction:[UIAlertAction actionWithTitle:LOC(@"Cancel") style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) {
+        cancelled = YES;
+        if (cancelDownload) cancelDownload();
+    }]];
+    [presenter presentViewController:progress animated:YES completion:^{
+        if (cancelled || !progress.presentingViewController) return;
+        cancelDownload = YTLStartVideoDownload(plans, videoID, ^(NSURL *file) {
+            cancelDownload = nil;
+            if (cancelled || !progress.presentingViewController) {
+                YTLRemoveVideoDownload(file);
+                return;
+            }
+            [progress dismissViewControllerAnimated:YES completion:^{
+                if (file) YTLSaveDownloadedVideo(file, toPhotos);
+                else YTLVideoToast(@"VideoDownloadUnavailable", YTLDownloadPresenter());
+            }];
+        });
+    }];
+}
+
 // Hide Autoplay Switch
 - (void)setAutoplaySwitchButtonRenderer:(id)arg1 { if (!ytlBool(@"hideAutoplay")) %orig; }
 
@@ -408,6 +569,7 @@ static id YTLFilterReelModel(id model) {
 - (void)setOverlayVisible:(BOOL)visible {
     %orig;
 
+    [self ytlUpdateDownloadButtonVisible:visible];
     if (!ytlBool(@"pauseOnOverlay")) return;
 
     visible ? [self.playerViewController pause] : [self.playerViewController play];
@@ -637,270 +799,20 @@ static void updateSponsorBlock(YTPlayerViewController *player, YTSingleVideoCont
     });
 }
 
-static __weak YTPlayerViewController *watchDownloadPlayer;
-
-static void trackWatchDownloadPlayer(YTPlayerViewController *player) {
-    if (NSThread.isMainThread &&
-        [player.activeVideoPlayerOverlay isKindOfClass:%c(YTMainAppVideoPlayerOverlayViewController)]) {
-        watchDownloadPlayer = player;
-    }
-}
-
-// Keep the native loader attached by exporting the original item asset.
-static NSMapTable<NSString *, id> *nativePlayers(void) {
-    static NSMapTable *players;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ players = [NSMapTable strongToWeakObjectsMapTable]; });
-    return players;
-}
-
-%hook MLAVPlayer
-- (id)initWithVideo:(id)video playerConfig:(id)config stickySettings:(id)settings externalPlaybackActive:(BOOL)external {
-    id result = %orig;
-    id details = YTLMediaObjectProperty(video, @selector(videoDetails));
-    id identifier = YTLMediaObjectProperty(details, @selector(videoId));
-    if (result && [identifier isKindOfClass:NSString.class] && [identifier length]) {
-        @synchronized (nativePlayers()) { [nativePlayers() setObject:result forKey:identifier]; }
-    }
-    return result;
-}
-%end
-
-static AVAsset *watchAsset(NSString *videoID) {
-    id player;
-    @synchronized (nativePlayers()) { player = [nativePlayers() objectForKey:videoID]; }
-    id video = YTLMediaObjectProperty(player, @selector(video));
-    id details = YTLMediaObjectProperty(video, @selector(videoDetails));
-    if (![videoID isEqual:YTLMediaObjectProperty(details, @selector(videoId))]) return nil;
-    id loader = YTLMediaObjectProperty(player, @selector(assetPlayer));
-    AVPlayerItem *item = YTLMediaObjectProperty(loader, @selector(playerItem));
-    return [item isKindOfClass:AVPlayerItem.class] ? item.asset : nil;
-}
-
-static AVAsset *currentWatchAsset(YTPlayerViewController *controller, NSString *videoID) {
-    AVAsset *asset = watchAsset(videoID);
-    if (asset) return asset;
-    if ([controller respondsToSelector:@selector(isPlayingAd)] && controller.isPlayingAd) return nil;
-
-    id item = YTLMediaObjectProperty(controller.activeVideo, @selector(playerItem));
-    if ([item isKindOfClass:AVPlayerItem.class]) return [(AVPlayerItem *)item asset];
-    id playerView = YTLMediaObjectProperty(controller, @selector(playerView));
-    UIView *renderer = YTLMediaObjectProperty(playerView, @selector(renderingView));
-    if (![renderer isKindOfClass:UIView.class] || !renderer.window ||
-        ![renderer isDescendantOfView:controller.viewIfLoaded]) return nil;
-    AVPlayerLayer *layer = YTLMediaObjectProperty(renderer, @selector(playerLayer));
-    if (![layer isKindOfClass:AVPlayerLayer.class]) layer = (AVPlayerLayer *)renderer.layer;
-    return [layer isKindOfClass:AVPlayerLayer.class] ? layer.player.currentItem.asset : nil;
-}
-
-// Record the owner of each HAM item without extending its playback lifetime.
-static NSMapTable *hamQueuesByItem(void) {
-    static NSMapTable *owners;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ owners = [NSMapTable weakToWeakObjectsMapTable]; });
-    return owners;
-}
-
-%hook MLHAMQueuePlayer
-- (id)currentPlayerItem {
-    id item = %orig;
-    if (item) {
-        @synchronized (hamQueuesByItem()) { [hamQueuesByItem() setObject:self forKey:item]; }
-    }
-    return item;
-}
-%end
-
-static void waitForWatchAsset(YTPlayerViewController *controller, NSString *videoID, NSUInteger remaining,
-                              void (^ready)(AVAsset *)) {
-    if (![videoID isEqual:controller.contentVideoID] ||
-        ([controller respondsToSelector:@selector(isPlayingAd)] && controller.isPlayingAd)) {
-        ready(nil);
-        return;
-    }
-    AVAsset *asset = currentWatchAsset(controller, videoID);
-    if (asset || !remaining) {
-        ready(asset);
-        return;
-    }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        waitForWatchAsset(controller, videoID, remaining - 1, ready);
-    });
-}
-
-static void downloadWatchVideo(YTPlayerViewController *controller, NSString *videoID,
-                               void (^completion)(NSURL *, YTLVideoDownloadStatus)) {
-    NSArray *sources = watchResponseSourcesForVideo(controller, videoID);
-    NSTimeInterval duration = controller.activeVideo.totalMediaTime;
-    AVAsset *asset = currentWatchAsset(controller, videoID);
-    id item = YTLMediaObjectProperty(controller.activeVideo, @selector(playerItem));
-    id queue = nil;
-    if (item && !asset) {
-        @synchronized (hamQueuesByItem()) { queue = [hamQueuesByItem() objectForKey:item]; }
-    }
-    BOOL canSwitch = queue && [queue respondsToSelector:@selector(maybeSwitchToAVPlayer)] &&
-        YTLMediaObjectProperty(queue, @selector(currentPlayerItem)) == item &&
-        !([controller respondsToSelector:@selector(isPlayingAd)] && controller.isPlayingAd);
-    os_log(OS_LOG_DEFAULT, "Native download: item=%{public}s renderer=%{public}s switch=%{public}d",
-           item ? object_getClassName(item) : "none",
-           object_getClassName(YTLMediaObjectProperty(YTLMediaObjectProperty(controller, @selector(playerView)), @selector(renderingView))) ?: "none", canSwitch);
-    if (!canSwitch) {
-        YTLDownloadWatchAsset(asset, duration, sources, videoID, completion);
-        return;
-    }
-    ((void (*)(id, SEL))objc_msgSend)(queue, @selector(maybeSwitchToAVPlayer));
-    waitForWatchAsset(controller, videoID, 12, ^(AVAsset *switched) {
-        YTLDownloadWatchAsset(switched, duration, sources, videoID, completion);
-    });
-}
-
-@interface YTLVideoFilePicker : UIDocumentPickerViewController
-@property (nonatomic, strong) NSURL *temporaryDirectory;
-@end
-
-@implementation YTLVideoFilePicker
-- (void)dealloc {
-    if (_temporaryDirectory) [NSFileManager.defaultManager removeItemAtURL:_temporaryDirectory error:NULL];
-}
-@end
-
-static BOOL downloadFromOfflineButton(NSString *videoID) {
-    if (!NSThread.isMainThread || videoID.length == 0) return NO;
-    YTPlayerViewController *player = watchDownloadPlayer;
-    if (!player.viewIfLoaded.window || ![videoID isEqualToString:player.contentVideoID]) return NO;
-
-    static BOOL downloadInProgress;
-    UIViewController *presenter = [%c(YTUIUtils) topViewControllerForPresenting];
-    [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"VideoDownloadInProgress") firstResponder:presenter] send];
-    if (downloadInProgress) return YES;
-
-    downloadInProgress = YES;
-    downloadWatchVideo(player, videoID, ^(NSURL *file, YTLVideoDownloadStatus status) {
-        downloadInProgress = NO;
-        UIViewController *current = [%c(YTUIUtils) topViewControllerForPresenting];
-        if (!file) {
-            NSString *key = @"VideoDownloadUnavailable";
-            if (status == YTLVideoDownloadNoPlaybackData) key = @"VideoDownloadNoPlaybackData";
-            if (status == YTLVideoDownloadNoStreams) key = @"VideoDownloadNoStreams";
-            [[%c(YTToastResponderEvent) eventWithMessage:LOC(key) firstResponder:current] send];
-            return;
-        }
-        NSURL *directory = file.URLByDeletingLastPathComponent;
-        if (!current.viewIfLoaded.window) {
-            [NSFileManager.defaultManager removeItemAtURL:directory error:NULL];
-            return;
-        }
-        if (ytlBool(@"saveDownloadsToPhotos")) {
-            NSString *usage = [NSBundle.mainBundle objectForInfoDictionaryKey:@"NSPhotoLibraryAddUsageDescription"];
-            if (!usage.length) {
-                [NSFileManager.defaultManager removeItemAtURL:directory error:NULL];
-                [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"VideoPhotoPermission") firstResponder:current] send];
-                return;
-            }
-            [PHPhotoLibrary.sharedPhotoLibrary performChanges:^{
-                [PHAssetChangeRequest creationRequestForAssetFromVideoAtFileURL:file];
-            } completionHandler:^(BOOL saved, NSError *error) {
-                [NSFileManager.defaultManager removeItemAtURL:directory error:NULL];
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    UIViewController *top = [%c(YTUIUtils) topViewControllerForPresenting];
-                    [[%c(YTToastResponderEvent) eventWithMessage:LOC(saved ? @"Saved" : @"VideoPhotoSaveFailed") firstResponder:top] send];
-                });
-            }];
-            return;
-        }
-        YTLVideoFilePicker *picker = [[YTLVideoFilePicker alloc] initWithURL:file inMode:UIDocumentPickerModeExportToService];
-        picker.temporaryDirectory = directory;
-        [current presentViewController:picker animated:YES completion:nil];
-    });
-    return YES;
-}
-
-static NSString *offlineCommandVideoID(id command) {
-    for (NSString *name in @[@"videoId", @"videoID"]) {
-        id value = YTLMediaObjectProperty(command, NSSelectorFromString(name));
-        if ([value isKindOfClass:NSString.class] && [value length] == 11) return value;
-    }
-    static NSRegularExpression *videoIdentifier;
-    static NSRegularExpression *packedIdentifier;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        videoIdentifier = [NSRegularExpression regularExpressionWithPattern:
-            @"\\bvideo_?[Ii]d:\\s*\"([A-Za-z0-9_-]{11})\"" options:0 error:NULL];
-        // An encoded endpoint may expose its video ID only in the protobuf dump.
-        packedIdentifier = [NSRegularExpression regularExpressionWithPattern:
-            @"\\\\n\\\\013([A-Za-z0-9_-]{11})" options:0 error:NULL];
-    });
-    NSString *description = YTLMediaObjectProperty(command, @selector(description));
-    if (!description.length) return nil;
-    NSRange range = NSMakeRange(0, description.length);
-    NSTextCheckingResult *match = [videoIdentifier firstMatchInString:description options:0 range:range] ?:
-        [packedIdentifier firstMatchInString:description options:0 range:range];
-    return match ? [description substringWithRange:[match rangeAtIndex:1]] : nil;
-}
-
-static BOOL isWatchOfflineButton(id view) {
-    if (![view isKindOfClass:UIView.class]) return NO;
-    for (UIView *candidate = view; candidate; candidate = candidate.superview) {
-        if ([candidate.accessibilityIdentifier isEqualToString:@"id.ui.add_to.offline.button"]) return YES;
-    }
-    return NO;
-}
-
-static BOOL handleOfflineCommand(id command, id view, id sender) {
-    NSString *videoID = offlineCommandVideoID(command);
-    if (!videoID && (isWatchOfflineButton(view) || isWatchOfflineButton(sender))) {
-        videoID = watchDownloadPlayer.contentVideoID;
-    }
-    return downloadFromOfflineButton(videoID);
-}
-
-%hook YTOfflineVideoEndpointCommandHandlerImpl
-- (void)executeWithCommand:(id)command entry:(id)entry fromView:(id)view sender:(id)sender {
-    if (!handleOfflineCommand(command, view, sender)) %orig;
-}
-
-- (void)executeWithCommand:(id)command entry:(id)entry fromView:(id)view sender:(id)sender completionBlock:(id)completion {
-    if (!handleOfflineCommand(command, view, sender)) %orig;
-}
-%end
-
-%hook YTOfflineVideoEndpointCommandHandler
-- (void)executeWithCommand:(id)command entry:(id)entry fromView:(id)view sender:(id)sender {
-    if (!handleOfflineCommand(command, view, sender)) %orig;
-}
-%end
-
-static char offlineEventVideoIDKey;
-
-%hook YTOfflineButtonPressedResponderEvent
-+ (instancetype)eventWithOfflineVideoID:(NSString *)videoID fromView:(UIView *)view firstResponder:(id)responder {
-    id event = %orig;
-    if (event && videoID) objc_setAssociatedObject(event, &offlineEventVideoIDKey, videoID, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    return event;
-}
-
-- (void)send {
-    if (!downloadFromOfflineButton(objc_getAssociatedObject(self, &offlineEventVideoIDKey))) %orig;
-}
-%end
-
 %hook YTPlayerViewController
 - (void)playbackControllerDidActivateVideo:(id)controller withPlayerResponse:(id)response {
     if (response) objc_setAssociatedObject(self, &watchPlaybackResponseKey, response, OBJC_ASSOCIATION_RETAIN);
     %orig;
-    trackWatchDownloadPlayer(self);
 }
 
 - (void)playbackController:(id)controller didActivateVideo:(id)video withPlaybackData:(id)data {
     id response = YTLMediaObjectProperty(data, @selector(playerResponse));
     if (response) objc_setAssociatedObject(self, &watchPlaybackResponseKey, response, OBJC_ASSOCIATION_RETAIN);
     %orig;
-    trackWatchDownloadPlayer(self);
 }
 
 - (void)loadWithPlayerTransition:(id)arg1 playbackConfig:(id)arg2 {
     %orig;
-    trackWatchDownloadPlayer(self);
 
     if (ytlInt(@"wiFiQualityIndex") != 0 || ytlInt(@"cellQualityIndex") != 0) [self performSelector:@selector(autoQuality) withObject:nil afterDelay:1.0];
     if (ytlBool(@"autoFullscreen")) [self performSelector:@selector(autoFullscreen) withObject:nil afterDelay:0.75];
@@ -1012,7 +924,6 @@ static char offlineEventVideoIDKey;
 - (void)singleVideo:(YTSingleVideoController *)video currentVideoTimeDidChange:(YTSingleVideoTime *)time {
     %orig;
 
-    trackWatchDownloadPlayer(self);
     addEndTime(self, video, time);
     autoSkipShorts(self, video, time);
     updateSponsorBlock(self, video, time);
@@ -1021,7 +932,6 @@ static char offlineEventVideoIDKey;
 - (void)potentiallyMutatedSingleVideo:(YTSingleVideoController *)video currentVideoTimeDidChange:(YTSingleVideoTime *)time {
     %orig;
 
-    trackWatchDownloadPlayer(self);
     addEndTime(self, video, time);
     autoSkipShorts(self, video, time);
     updateSponsorBlock(self, video, time);
@@ -1075,18 +985,6 @@ static char offlineEventVideoIDKey;
 
 // Fit 'Play All' Buttons Text For Localizations
 %hook YTQTMButton
-- (void)sendAction:(SEL)action to:(id)target forEvent:(UIEvent *)event {
-    YTPlayerViewController *player = watchDownloadPlayer;
-    if ([self.accessibilityIdentifier isEqualToString:@"id.ui.add_to.offline.button"] &&
-        player.viewIfLoaded && [self isDescendantOfView:player.viewIfLoaded] && downloadFromOfflineButton(player.contentVideoID)) return;
-    %orig;
-}
-
-- (NSString *)accessibilityLabel {
-    if ([self.accessibilityIdentifier isEqualToString:@"id.ui.add_to.offline.button"]) return LOC(@"SaveVideoFile");
-    return %orig;
-}
-
 - (UILabel *)titleLabel {
     UILabel *label = %orig;
 
@@ -1183,6 +1081,7 @@ static BOOL shouldHideFeedNode(ASCellNode *node) {
         [label isEqualToString:@"YouTube Premium に登録"] ||
         [label isEqualToString:@"YouTube Premium に加入"] ||
         [identifier isEqualToString:@"statement_banner.view"] ||
+        (ytlBool(@"noAds") && [identifier isEqualToString:@"eml.expandable_metadata.vpp"]) ||
         (ytlBool(@"hideShorts") && ([identifier isEqualToString:@"eml.shorts-grid"] ||
                                   [identifier isEqualToString:@"eml.shorts-shelf"]));
 }

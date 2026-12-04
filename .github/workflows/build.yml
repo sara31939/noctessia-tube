@@ -89,6 +89,12 @@ jobs:
             -o "$RUNNER_TEMP/test-media-properties"
           "$RUNNER_TEMP/test-media-properties"
 
+      - name: Test feed ad filtering
+        run: |
+          xcrun clang -fobjc-arc -framework Foundation \
+            source/scripts/test-feed-ads.m source/Utils/YTLFeedAds.m -o "$RUNNER_TEMP/test-feed-ads"
+          "$RUNNER_TEMP/test-feed-ads"
+
       - name: Compile this repository's source
         run: |
           make -C source package DEBUG=0 FINALPACKAGE=1
