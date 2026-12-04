@@ -255,7 +255,7 @@ static AVAssetTrack *YTLLocalTrack(AVURLAsset *asset, AVMediaType type) {
     return nil;
 }
 
-AVAssetExportSession *YTLCreateMP4Export(NSURL *video, NSURL *audio, NSURL *output) {
+AVAssetExportSession *YTLCreateMP4Export(NSURL *video, NSURL *audio, NSURL *output, CMTime maximumDuration) {
     __attribute__((objc_precise_lifetime)) AVURLAsset *videoAsset = [AVURLAsset URLAssetWithURL:video options:nil];
     __attribute__((objc_precise_lifetime)) AVURLAsset *audioAsset = [AVURLAsset URLAssetWithURL:audio options:nil];
     AVAssetTrack *videoTrack = YTLLocalTrack(videoAsset, AVMediaTypeVideo);
@@ -264,9 +264,13 @@ AVAssetExportSession *YTLCreateMP4Export(NSURL *video, NSURL *audio, NSURL *outp
     AVMutableComposition *composition = [AVMutableComposition composition];
     AVMutableCompositionTrack *videoOutput = [composition addMutableTrackWithMediaType:AVMediaTypeVideo preferredTrackID:kCMPersistentTrackID_Invalid];
     AVMutableCompositionTrack *audioOutput = [composition addMutableTrackWithMediaType:AVMediaTypeAudio preferredTrackID:kCMPersistentTrackID_Invalid];
+    CMTimeRange videoRange = videoTrack.timeRange;
+    if (CMTIME_IS_NUMERIC(maximumDuration) && CMTimeCompare(maximumDuration, kCMTimeZero) > 0) {
+        videoRange.duration = CMTimeMinimum(videoRange.duration, maximumDuration);
+    }
     CMTimeRange audioRange = audioTrack.timeRange;
-    audioRange.duration = CMTimeMinimum(audioRange.duration, videoTrack.timeRange.duration);
-    if (![videoOutput insertTimeRange:videoTrack.timeRange ofTrack:videoTrack atTime:kCMTimeZero error:NULL] ||
+    audioRange.duration = CMTimeMinimum(audioRange.duration, videoRange.duration);
+    if (![videoOutput insertTimeRange:videoRange ofTrack:videoTrack atTime:kCMTimeZero error:NULL] ||
         ![audioOutput insertTimeRange:audioRange ofTrack:audioTrack atTime:kCMTimeZero error:NULL]) return nil;
     videoOutput.preferredTransform = videoTrack.preferredTransform;
     AVAssetExportSession *export = [[AVAssetExportSession alloc] initWithAsset:composition presetName:AVAssetExportPresetPassthrough];
@@ -481,7 +485,7 @@ static BOOL YTLAppendMediaChunk(NSURL *chunk, NSURL *destination, long long offs
         [self downloadTrack:plan.firstObject];
         return;
     }
-    self.export = YTLCreateMP4Export(self.video, self.audio, self.output);
+    self.export = YTLCreateMP4Export(self.video, self.audio, self.output, kCMTimeInvalid);
     if (!self.export) {
         [self tryNextPlan];
         return;

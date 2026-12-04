@@ -9,6 +9,7 @@
 "VideoDownloadNoPlaybackData" = "Could not find this video's playback data. Reopen the video and try again.";
 "VideoSABRNoRequest" = "Could not find the SABR request for the video currently playing.";
 "VideoSABRSessionUnavailable" = "Could not use the current playback session to download this video.";
+"VideoSABRNetworkFailed" = "The connection to the playback server could not be restored. Try downloading the video again.";
 "VideoSABRNoFormats" = "This playback session does not have compatible video and audio tracks.";
 "VideoSABRIncomplete" = "The playback server did not send complete video and audio tracks.";
 "BackgroundPlayback" = "Background playback";

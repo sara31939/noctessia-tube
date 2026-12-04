@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#import <CoreMedia/CMTime.h>
 
 id YTLMediaObjectProperty(id object, SEL getter);
 NSString *YTLPlaybackVideoID(id response);
@@ -16,7 +17,7 @@ dispatch_block_t YTLStartVideoDownload(NSArray<NSArray<NSURL *> *> *plans, NSStr
 void YTLRemoveVideoDownload(NSURL *file);
 
 @class AVAssetExportSession;
-AVAssetExportSession *YTLCreateMP4Export(NSURL *video, NSURL *audio, NSURL *output);
+AVAssetExportSession *YTLCreateMP4Export(NSURL *video, NSURL *audio, NSURL *output, CMTime maximumDuration);
 
 void YTLRememberSABRRequest(NSURLRequest *request, NSData *plainBody);
 NSURLRequest *YTLSABRRequestForVideo(NSArray<NSString *> *playbackNonces, NSArray<NSURL *> *streamURLs);

@@ -151,8 +151,8 @@ void YTLRememberSABRRequest(NSURLRequest *request, NSData *plainBody) {
     if (resource.length) [cache setObject:[copy copy] forKey:[@"id:" stringByAppendingString:resource]];
 }
 
-static BOOL YTLSABRRequestExpired(NSURLRequest *request) {
-    NSTimeInterval expiry = [YTLSABRQuery(request.URL, @"expire") doubleValue];
+static BOOL YTLSABRURLExpired(NSURL *url) {
+    NSTimeInterval expiry = [YTLSABRQuery(url, @"expire") doubleValue];
     return expiry > 0 && expiry <= NSDate.date.timeIntervalSince1970;
 }
 
@@ -161,7 +161,7 @@ NSURLRequest *YTLSABRRequestForVideo(NSArray<NSString *> *playbackNonces, NSArra
     for (NSString *nonce in playbackNonces) {
         if (nonce.length == 0) continue;
         NSURLRequest *request = [cache objectForKey:[@"cpn:" stringByAppendingString:nonce]];
-        if (request && !YTLSABRRequestExpired(request)) return request;
+        if (request && !YTLSABRURLExpired(request.URL)) return request;
     }
     for (NSURL *url in streamURLs) {
         NSString *resource = YTLSABRQuery(url, @"id");
@@ -169,7 +169,7 @@ NSURLRequest *YTLSABRRequestForVideo(NSArray<NSString *> *playbackNonces, NSArra
         NSURLRequest *request = [cache objectForKey:[@"id:" stringByAppendingString:resource]];
         NSString *nonce = YTLSABRQuery(request.URL, @"cpn");
         if (nonce.length && playbackNonces.count && ![playbackNonces containsObject:nonce]) continue;
-        if (request && !YTLSABRRequestExpired(request)) return request;
+        if (request && !YTLSABRURLExpired(request.URL)) return request;
     }
     return nil;
 }
@@ -284,6 +284,33 @@ static uint64_t YTLTimeInMilliseconds(NSData *range, uint64_t field) {
     return scale && ticks <= UINT64_MAX / 1000 ? ticks * 1000 / scale : 0;
 }
 
+static BOOL YTLSABRShouldRetry(NSHTTPURLResponse *response, NSError *error) {
+    if (error) {
+        if (![error.domain isEqualToString:NSURLErrorDomain]) return NO;
+        switch (error.code) {
+            case NSURLErrorTimedOut:
+            case NSURLErrorCannotFindHost:
+            case NSURLErrorCannotConnectToHost:
+            case NSURLErrorNetworkConnectionLost:
+            case NSURLErrorDNSLookupFailed:
+            case NSURLErrorNotConnectedToInternet:
+                return YES;
+            default:
+                return NO;
+        }
+    }
+    switch (response.statusCode) {
+        case 408:
+        case 500:
+        case 502:
+        case 503:
+        case 504:
+            return YES;
+        default:
+            return NO;
+    }
+}
+
 @interface YTLSABRDownload : NSObject <NSURLSessionTaskDelegate>
 @property (nonatomic, strong) NSURLSession *session;
 @property (nonatomic, strong) NSURLSessionDownloadTask *task;
@@ -297,6 +324,7 @@ static uint64_t YTLTimeInMilliseconds(NSData *range, uint64_t field) {
 @property (nonatomic, strong) YTLSABRTrack *audio;
 @property (nonatomic, strong) dispatch_queue_t queue;
 @property (nonatomic, copy) void (^completion)(NSURL *, NSString *);
+@property (nonatomic) NSUInteger requestRetries;
 @property (nonatomic) NSUInteger stalledRounds;
 @property (nonatomic) NSUInteger nextDelay;
 - (void)start;
@@ -385,7 +413,7 @@ static YTLSABRTrack *YTLSABROpenTrack(NSURL *directory, NSString *filename, NSSt
 
 - (void)requestNext {
     if (!self.completion) return;
-    if (YTLSABRRequestExpired(self.templateRequest)) {
+    if (YTLSABRURLExpired(self.nextURL)) {
         [self finish:nil error:@"VideoSABRSessionUnavailable"];
         return;
     }
@@ -397,10 +425,11 @@ static YTLSABRTrack *YTLSABROpenTrack(NSURL *directory, NSString *filename, NSSt
         return;
     }
     self.task = [self.session downloadTaskWithRequest:request completionHandler:^(NSURL *location, NSURLResponse *response, NSError *error) {
-        NSHTTPURLResponse *http = (NSHTTPURLResponse *)response;
-        NSData *body = !error && [http isKindOfClass:NSHTTPURLResponse.class] && http.statusCode == 200 &&
-            YTLSABRMediaURL(http.URL) && location ? [NSData dataWithContentsOfURL:location options:NSDataReadingMappedIfSafe error:NULL] : nil;
-        dispatch_async(self.queue, ^{ [self receive:body]; });
+        NSHTTPURLResponse *http = [response isKindOfClass:NSHTTPURLResponse.class] ? (NSHTTPURLResponse *)response : nil;
+        BOOL retry = YTLSABRShouldRetry(http, error);
+        NSData *body = !error && http.statusCode == 200 && YTLSABRMediaURL(http.URL) && location ?
+            [NSData dataWithContentsOfURL:location options:NSDataReadingMappedIfSafe error:NULL] : nil;
+        dispatch_async(self.queue, ^{ [self receive:body retry:retry]; });
     }];
     [self.task resume];
 }
@@ -504,9 +533,21 @@ static YTLSABRTrack *YTLSABROpenTrack(NSURL *directory, NSString *filename, NSSt
     return nil;
 }
 
-- (void)receive:(NSData *)body {
+- (void)receive:(NSData *)body retry:(BOOL)retry {
     if (!self.completion) return;
     self.task = nil;
+    if (retry) {
+        if (self.requestRetries == 3) {
+            [self finish:nil error:@"VideoSABRNetworkFailed"];
+            return;
+        }
+        // Preserve both tracks and retry the same round before advancing the playback position.
+        int64_t delay = (int64_t)NSEC_PER_SEC << self.requestRetries;
+        self.requestRetries++;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay), self.queue, ^{ [self requestNext]; });
+        return;
+    }
+    self.requestRetries = 0;
     uint64_t previousVideo = self.video.position, previousAudio = self.audio.position;
     NSString *error = body.length ? [self ingest:body] : @"VideoSABRSessionUnavailable";
     if (error) {
@@ -517,7 +558,10 @@ static YTLSABRTrack *YTLSABROpenTrack(NSURL *directory, NSString *filename, NSSt
         [self.video.writer closeAndReturnError:NULL];
         [self.audio.writer closeAndReturnError:NULL];
         NSURL *output = [self.directory URLByAppendingPathComponent:[NSString stringWithFormat:@"YouTube-%@.mp4", self.videoID]];
-        self.export = YTLCreateMP4Export(self.video.file, self.audio.file, output);
+        // Fragmented inputs can report a longer duration than the verified media segments.
+        uint64_t end = self.video.endTime ? MIN(self.video.position, self.video.endTime) : self.video.position;
+        CMTime maximumDuration = CMTimeMake((int64_t)MIN(end, INT64_MAX), 1000);
+        self.export = YTLCreateMP4Export(self.video.file, self.audio.file, output, maximumDuration);
         if (!self.export) {
             [self finish:nil error:@"VideoDownloadUnavailable"];
             return;
