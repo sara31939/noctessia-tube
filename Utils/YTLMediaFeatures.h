@@ -5,7 +5,7 @@ NSArray *YTLPlaybackSourcesForVideo(NSArray *responses, NSString *videoID);
 void YTLSkipSponsorSegment(id player, NSString *videoID, NSTimeInterval time,
                            NSTimeInterval duration, void (^seek)(NSTimeInterval));
 
-// Each plan contains an MP4 with its own audio, or a video URL followed by an audio URL.
+// Each plan pairs a temporary video track with a separate audio track, in that order.
 NSArray<NSArray<NSURL *> *> *YTLVideoDownloadPlans(NSArray *sources);
 
 // Completion runs on the main queue. A successful result owns one temporary folder.

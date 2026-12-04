@@ -7,7 +7,7 @@
 "VideoDownloadInProgress" = "Downloading video…";
 "VideoDownloadUnavailable" = "Could not transfer the video or save it as an MP4 file.";
 "VideoDownloadNoPlaybackData" = "Could not find this video's playback data. Reopen the video and try again.";
-"VideoDownloadNoStreams" = "This video does not offer a directly downloadable MP4 stream.";
+"VideoDownloadNoStreams" = "Could not find both a video track and an audio track to save.";
 "BackgroundPlayback" = "Background playback";
 "BackgroundPlaybackDesc" = "Enables background playback.";
 

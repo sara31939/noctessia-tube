@@ -14,11 +14,17 @@ static UIImage *YTImageNamed(NSString *imageName) {
 
 static char watchPlaybackResponseKey;
 
+static id YTLWatchPlayerItem(YTPlayerViewController *player) {
+    id active = YTLMediaObjectProperty(player, @selector(activeVideo));
+    return YTLMediaObjectProperty(active, @selector(playerItem));
+}
+
 static NSArray *watchResponseSourcesForVideo(YTPlayerViewController *player, NSString *videoID) {
     if (!player || videoID.length == 0) return @[];
     id overlay = player.activeVideoPlayerOverlay;
     id playback = YTLMediaObjectProperty(player, @selector(contentPlaybackData));
-    id active = YTLMediaObjectProperty(player.activeVideo, @selector(singleVideo));
+    id controller = YTLMediaObjectProperty(player, @selector(activeVideo));
+    id active = YTLMediaObjectProperty(controller, @selector(videoData)) ?: YTLMediaObjectProperty(controller, @selector(singleVideo));
     id activePlayback = YTLMediaObjectProperty(active, @selector(playbackData));
     id responses[] = {
         YTLMediaObjectProperty(player, @selector(contentPlayerResponse)),
@@ -29,7 +35,8 @@ static NSArray *watchResponseSourcesForVideo(YTPlayerViewController *player, NSS
         YTLMediaObjectProperty(activePlayback, @selector(playerResponse)),
         YTLMediaObjectProperty(activePlayback, @selector(video)),
         YTLMediaObjectProperty(player, @selector(playerResponse)),
-        YTLMediaObjectProperty(active, @selector(video))
+        YTLMediaObjectProperty(active, @selector(video)),
+        YTLMediaObjectProperty(YTLWatchPlayerItem(player), @selector(video))
     };
     NSMutableArray *availableResponses = [NSMutableArray array];
     for (NSUInteger index = 0; index < sizeof(responses) / sizeof(responses[0]); index++) {
@@ -475,6 +482,60 @@ static void YTLSaveDownloadedVideo(NSURL *file, BOOL toPhotos) {
     }
 }
 
+@interface NSObject (YTLAdaptivePlayback)
+- (instancetype)initWithStartPlayback:(BOOL)play refreshStreamingData:(BOOL)refresh playbackParamsToken:(NSString *)token
+                          disableSABR:(BOOL)disable firstRequestNumber:(NSInteger)number disableDAI:(BOOL)disableDAI;
+- (instancetype)initWithStartPlayback:(BOOL)play refreshStreamingData:(BOOL)refresh playbackParamsToken:(NSString *)token
+                          disableSABR:(BOOL)disable firstRequestNumber:(NSInteger)number disableDAI:(BOOL)disableDAI
+                      disableQueueing:(BOOL)disableQueueing reason:(NSInteger)reason;
+- (NSInteger)reloadContextFirstRequestNumber;
+- (void)requestPlayerReloadWithContext:(id)context;
+@end
+
+static BOOL YTLRefreshAdaptivePlayback(YTPlayerViewController *player, NSString *videoID) {
+    if ([player respondsToSelector:@selector(isPlayingAd)] && player.isPlayingAd) return NO;
+    id item = YTLWatchPlayerItem(player);
+    if (![item isKindOfClass:%c(MLHAMPlayerItem)] || ![item respondsToSelector:@selector(requestPlayerReloadWithContext:)]) return NO;
+    id video = YTLMediaObjectProperty(item, @selector(video));
+    if (!video || !YTLPlaybackSourcesForVideo(@[video], videoID).count) return NO;
+    id streaming = YTLMediaObjectProperty(video, @selector(streamingData));
+    id licenses = YTLMediaObjectProperty(streaming, @selector(licenseInfos));
+    if (([licenses isKindOfClass:NSArray.class] && [licenses count]) ||
+        YTLMediaObjectProperty(streaming, @selector(DRMParams))) return NO;
+
+    Class contextClass = %c(MLPlayerReloadContext);
+    NSInteger requestNumber = [item respondsToSelector:@selector(reloadContextFirstRequestNumber)] ? [item reloadContextFirstRequestNumber] : 0;
+    id context = nil;
+    if ([contextClass instancesRespondToSelector:@selector(initWithStartPlayback:refreshStreamingData:playbackParamsToken:disableSABR:firstRequestNumber:disableDAI:disableQueueing:reason:)]) {
+        context = [[contextClass alloc] initWithStartPlayback:NO refreshStreamingData:YES playbackParamsToken:nil
+                                                 disableSABR:YES firstRequestNumber:requestNumber disableDAI:NO
+                                             disableQueueing:NO reason:0];
+    } else if ([contextClass instancesRespondToSelector:@selector(initWithStartPlayback:refreshStreamingData:playbackParamsToken:disableSABR:firstRequestNumber:disableDAI:)]) {
+        context = [[contextClass alloc] initWithStartPlayback:NO refreshStreamingData:YES playbackParamsToken:nil
+                                                 disableSABR:YES firstRequestNumber:requestNumber disableDAI:NO];
+    }
+    if (!context) return NO;
+    [item requestPlayerReloadWithContext:context];
+    return YES;
+}
+
+static void YTLWaitForAdaptivePlans(YTPlayerViewController *player, NSString *videoID, NSTimeInterval deadline,
+                                    BOOL (^isCancelled)(void), void (^ready)(NSArray<NSArray<NSURL *> *> *plans)) {
+    if (isCancelled()) return;
+    if (![videoID isEqual:YTLMediaObjectProperty(player, @selector(contentVideoID))]) {
+        ready(@[]);
+        return;
+    }
+    NSArray *plans = YTLVideoDownloadPlans(watchResponseSourcesForVideo(player, videoID));
+    if (plans.count || NSProcessInfo.processInfo.systemUptime >= deadline) {
+        ready(plans);
+        return;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        YTLWaitForAdaptivePlans(player, videoID, deadline, isCancelled, ready);
+    });
+}
+
 @interface YTMainAppControlsOverlayView (YTLVideoDownloads)
 @property(nonatomic, strong) UIButton *ytlVideoDownloadButton;
 - (id)eventsDelegate;
@@ -554,12 +615,6 @@ static YTPlayerViewController *YTLPlayerForControls(YTMainAppControlsOverlayView
         return;
     }
     NSString *videoID = [identifier copy];
-    NSArray *sources = watchResponseSourcesForVideo(player, videoID);
-    NSArray *plans = YTLVideoDownloadPlans(sources);
-    if (plans.count == 0) {
-        YTLVideoToast(sources.count ? @"VideoDownloadNoStreams" : @"VideoDownloadNoPlaybackData", player);
-        return;
-    }
     UIViewController *presenter = YTLDownloadPresenter();
     if (!presenter.viewIfLoaded.window || presenter.presentedViewController) return;
 
@@ -574,17 +629,34 @@ static YTPlayerViewController *YTLPlayerForControls(YTMainAppControlsOverlayView
     }]];
     [presenter presentViewController:progress animated:YES completion:^{
         if (cancelled || !progress.presentingViewController) return;
-        cancelDownload = YTLStartVideoDownload(plans, videoID, ^(NSURL *file) {
-            cancelDownload = nil;
-            if (cancelled || !progress.presentingViewController) {
-                YTLRemoveVideoDownload(file);
+        void (^start)(NSArray *) = ^(NSArray *plans) {
+            if (cancelled || !progress.presentingViewController) return;
+            if (!plans.count) {
+                [progress dismissViewControllerAnimated:YES completion:^{
+                    YTLVideoToast(@"VideoDownloadNoStreams", YTLDownloadPresenter());
+                }];
                 return;
             }
-            [progress dismissViewControllerAnimated:YES completion:^{
-                if (file) YTLSaveDownloadedVideo(file, toPhotos);
-                else YTLVideoToast(@"VideoDownloadUnavailable", YTLDownloadPresenter());
-            }];
-        });
+            cancelDownload = YTLStartVideoDownload(plans, videoID, ^(NSURL *file) {
+                cancelDownload = nil;
+                if (cancelled || !progress.presentingViewController) {
+                    YTLRemoveVideoDownload(file);
+                    return;
+                }
+                [progress dismissViewControllerAnimated:YES completion:^{
+                    if (file) YTLSaveDownloadedVideo(file, toPhotos);
+                    else YTLVideoToast(@"VideoDownloadUnavailable", YTLDownloadPresenter());
+                }];
+            });
+        };
+        NSArray *plans = YTLVideoDownloadPlans(watchResponseSourcesForVideo(player, videoID));
+        if (plans.count || !YTLRefreshAdaptivePlayback(player, videoID)) {
+            start(plans);
+        } else {
+            YTLWaitForAdaptivePlans(player, videoID, NSProcessInfo.processInfo.systemUptime + 12, ^BOOL{
+                return cancelled || !progress.presentingViewController;
+            }, start);
+        }
     }];
 }
 

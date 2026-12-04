@@ -29,6 +29,8 @@
 @property (nonatomic, strong) id formatStream;
 @property (nonatomic, strong) id audioTrack;
 @property (nonatomic) BOOL audioIsDefault;
+@property (nonatomic) BOOL videoOnly;
+@property (nonatomic) BOOL audioOnly;
 @property (nonatomic, copy) NSString *mimeType;
 @property (nonatomic, copy) NSString *qualityLabel;
 @property (nonatomic, copy) NSString *URL;
@@ -74,27 +76,32 @@ static void testDownloadPlans(void) {
     streaming.formatsArray = @[mp4, invalidHost, insecure, credentials];
 
     TestPlaybackSource *video = stream(@"https://r1.googlevideo.com/video", @"video/mp4; codecs=\"avc1.640028\"", @"1080p");
-    TestPlaybackSource *wrapped = stream(video.URL, nil, nil);
-    wrapped.formatStream = video;
+    TestPlaybackSource *wrapped = stream(@"https://r1.googlevideo.com/native-video", nil, @"1440p");
+    wrapped.videoOnly = YES;
+    TestPlaybackSource *resolved = stream(video.URL, nil, nil);
+    resolved.formatStream = video;
     TestPlaybackSource *alternateAudio = stream(@"https://r1.googlevideo.com/alternate", @"audio/mp4", nil);
     TestPlaybackSource *audio = stream(@"https://r1.googlevideo.com/audio", @"audio/mp4", nil);
     TestPlaybackSource *defaultTrack = [TestPlaybackSource new];
     defaultTrack.audioIsDefault = YES;
     audio.audioTrack = defaultTrack;
     TestPlaybackSource *webm = stream(@"https://r1.googlevideo.com/webm", @"video/webm", @"2160p");
-    streaming.adaptiveStreams = @[wrapped, alternateAudio, audio];
-    streaming.adaptiveFormatsArray = @[webm, video];
+    streaming.adaptiveStreams = @[wrapped, resolved, alternateAudio, audio];
+    streaming.adaptiveFormatsArray = @[webm, video, invalidHost, insecure, credentials];
 
     NSArray *plans = YTLVideoDownloadPlans(YTLPlaybackSourcesForVideo(@[response], videoID));
-    NSArray *expected = @[@[[NSURL URLWithString:video.URL], [NSURL URLWithString:audio.URL]], @[[NSURL URLWithString:mp4.URL]]];
-    NSCAssert([plans isEqualToArray:expected], @"Prefer higher quality, keep fallback MP4, and use the default audio track only once");
+    NSURL *bestVideoURL = [NSURL URLWithString:wrapped.URL];
+    NSURL *videoURL = [NSURL URLWithString:video.URL];
+    NSURL *defaultAudioURL = [NSURL URLWithString:audio.URL];
+    NSURL *alternateAudioURL = [NSURL URLWithString:alternateAudio.URL];
+    NSArray *expected = @[@[bestVideoURL, defaultAudioURL], @[videoURL, defaultAudioURL],
+                          @[bestVideoURL, alternateAudioURL], @[videoURL, alternateAudioURL]];
+    NSCAssert([plans isEqualToArray:expected], @"Pair each video-only track with audio, preferring default audio and higher quality");
     NSCAssert(YTLVideoDownloadPlans(YTLPlaybackSourcesForVideo(@[response], @"aaaaaaaaaaa")).count == 0,
               @"Media for a different video must never be selected");
 
     streaming.adaptiveStreams = nil;
-    NSCAssert([YTLVideoDownloadPlans(@[response]) isEqualToArray:@[expected.lastObject]], @"Do not offer a video-only variant");
-    streaming.formatsArray = @[invalidHost, insecure, credentials];
-    NSCAssert(YTLVideoDownloadPlans(@[response]).count == 0, @"Only use directly playable HTTPS MP4 URLs");
+    NSCAssert(YTLVideoDownloadPlans(@[response]).count == 0, @"A progressive file cannot replace a missing audio track");
 }
 
 int main(void) {
