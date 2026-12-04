@@ -97,8 +97,7 @@ static void testDownloadPlans(void) {
     streaming.adaptiveStreams = @[wrapped, resolved, alternateAudio, audio];
     streaming.adaptiveFormatsArray = @[webm, video, invalidHost, insecure, credentials];
 
-    NSUInteger videoCount = 0, audioCount = 0;
-    NSArray *plans = YTLVideoDownloadPlans(YTLPlaybackSourcesForVideo(@[response], videoID), @[], &videoCount, &audioCount);
+    NSArray *plans = YTLVideoDownloadPlans(YTLPlaybackSourcesForVideo(@[response], videoID), @[]);
     NSURL *bestVideoURL = [NSURL URLWithString:wrapped.URL];
     NSURL *videoURL = [NSURL URLWithString:video.URL];
     NSURL *defaultAudioURL = [NSURL URLWithString:audio.URL];
@@ -106,12 +105,11 @@ static void testDownloadPlans(void) {
     NSArray *expected = @[@[bestVideoURL, defaultAudioURL], @[videoURL, defaultAudioURL],
                           @[bestVideoURL, alternateAudioURL], @[videoURL, alternateAudioURL]];
     NSCAssert([plans isEqualToArray:expected], @"Pair each video-only track with audio, preferring default audio and higher quality");
-    NSCAssert(videoCount == 2 && audioCount == 2, @"Count unique compatible URLs without exposing them");
-    NSCAssert(YTLVideoDownloadPlans(YTLPlaybackSourcesForVideo(@[response], @"aaaaaaaaaaa"), @[], NULL, NULL).count == 0,
+    NSCAssert(YTLVideoDownloadPlans(YTLPlaybackSourcesForVideo(@[response], @"aaaaaaaaaaa"), @[]).count == 0,
               @"Media for a different video must never be selected");
 
     streaming.adaptiveStreams = nil;
-    NSCAssert(YTLVideoDownloadPlans(@[response], @[], NULL, NULL).count == 0, @"A progressive file cannot replace a missing audio track");
+    NSCAssert(YTLVideoDownloadPlans(@[response], @[]).count == 0, @"A progressive file cannot replace a missing audio track");
 }
 
 static void testNativeFormatsWithoutRawResponse(void) {
@@ -123,8 +121,29 @@ static void testNativeFormatsWithoutRawResponse(void) {
     provider.selectableVideoFormats = @[wrappedVideo];
     provider.selectedAudioFormat = wrappedAudio;
     NSArray *expected = @[@[[NSURL URLWithString:rawVideo.URL], [NSURL URLWithString:wrappedAudio.URL]]];
-    NSCAssert([YTLVideoDownloadPlans(@[], @[provider], NULL, NULL) isEqualToArray:expected],
+    NSCAssert([YTLVideoDownloadPlans(@[], @[provider]) isEqualToArray:expected],
               @"Use the raw format URL and the selected native audio even when the response has no adaptive array");
+}
+
+static void testSABRPlaybackBinding(void) {
+    // Fields 1 and 5 identify the native playback request. Never inspect stream credentials in the test.
+    const uint8_t data[] = {0x0a, 0x02, 0x08, 0x01, 0x2a, 0x01, 0x01};
+    NSData *body = [NSData dataWithBytes:data length:sizeof(data)];
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:
+        @"https://r1.googlevideo.com/videoplayback?id=test-resource&cpn=test-nonce"]];
+    request.HTTPMethod = @"POST";
+    [request setValue:@"test-secret" forHTTPHeaderField:@"Authorization"];
+    YTLRememberSABRRequest(request, body);
+
+    NSURLRequest *matched = YTLSABRRequestForVideo(@[@"test-nonce"], @[]);
+    NSCAssert([matched.HTTPBody isEqual:body], @"Use the native SABR body for the active playback nonce");
+    NSCAssert(![matched valueForHTTPHeaderField:@"Authorization"], @"Do not copy unrelated authorization headers");
+    NSCAssert(YTLSABRRequestForVideo(@[], @[request.URL]), @"Match a known streaming resource when there is no nonce");
+    NSCAssert(!YTLSABRRequestForVideo(@[@"other-nonce"], @[request.URL]), @"Do not match a different playback session");
+
+    request.URL = [NSURL URLWithString:@"https://r1.googlevideo.com.example.org/videoplayback?cpn=wrong-host"];
+    YTLRememberSABRRequest(request, body);
+    NSCAssert(!YTLSABRRequestForVideo(@[@"wrong-host"], @[]), @"Only accept native Googlevideo media requests");
 }
 
 int main(void) {
@@ -138,6 +157,7 @@ int main(void) {
         testPlaybackStreams();
         testDownloadPlans();
         testNativeFormatsWithoutRawResponse();
+        testSABRPlaybackBinding();
     }
     return 0;
 }

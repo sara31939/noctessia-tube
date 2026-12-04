@@ -216,8 +216,7 @@ static void YTLCollectPlayerFormats(id provider, SEL selected, SEL available, YT
     YTLCollectDownloadStreams(YTLMediaObjectProperty(provider, available), kind, video, audio);
 }
 
-NSArray<NSArray<NSURL *> *> *YTLVideoDownloadPlans(NSArray *sources, NSArray *formatProviders,
-                                                  NSUInteger *videoCount, NSUInteger *audioCount) {
+NSArray<NSArray<NSURL *> *> *YTLVideoDownloadPlans(NSArray *sources, NSArray *formatProviders) {
     NSMutableArray<YTLDownloadStream *> *video = [NSMutableArray array];
     NSMutableArray<YTLDownloadStream *> *audio = [NSMutableArray array];
     for (id source in sources) {
@@ -230,8 +229,6 @@ NSArray<NSArray<NSURL *> *> *YTLVideoDownloadPlans(NSArray *sources, NSArray *fo
         YTLCollectPlayerFormats(provider, @selector(selectedVideoFormat), @selector(selectableVideoFormats), YTLTrackVideo, video, audio);
         YTLCollectPlayerFormats(provider, @selector(selectedAudioFormat), @selector(selectableAudioFormats), YTLTrackAudio, video, audio);
     }
-    if (videoCount) *videoCount = [NSSet setWithArray:[video valueForKey:@"url"]].count;
-    if (audioCount) *audioCount = [NSSet setWithArray:[audio valueForKey:@"url"]].count;
 
     [video sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(YTLDownloadStream *left, YTLDownloadStream *right) {
         return [@(right.height) compare:@(left.height)];
@@ -258,7 +255,7 @@ static AVAssetTrack *YTLLocalTrack(AVURLAsset *asset, AVMediaType type) {
     return nil;
 }
 
-static AVAssetExportSession *YTLVideoExport(NSURL *video, NSURL *audio, NSURL *output) {
+AVAssetExportSession *YTLCreateMP4Export(NSURL *video, NSURL *audio, NSURL *output) {
     __attribute__((objc_precise_lifetime)) AVURLAsset *videoAsset = [AVURLAsset URLAssetWithURL:video options:nil];
     __attribute__((objc_precise_lifetime)) AVURLAsset *audioAsset = [AVURLAsset URLAssetWithURL:audio options:nil];
     AVAssetTrack *videoTrack = YTLLocalTrack(videoAsset, AVMediaTypeVideo);
@@ -484,7 +481,7 @@ static BOOL YTLAppendMediaChunk(NSURL *chunk, NSURL *destination, long long offs
         [self downloadTrack:plan.firstObject];
         return;
     }
-    self.export = YTLVideoExport(self.video, self.audio, self.output);
+    self.export = YTLCreateMP4Export(self.video, self.audio, self.output);
     if (!self.export) {
         [self tryNextPlan];
         return;

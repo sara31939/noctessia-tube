@@ -7,8 +7,10 @@
 "VideoDownloadInProgress" = "動画をダウンロード中…";
 "VideoDownloadUnavailable" = "動画の取得または MP4 への保存に失敗しました。";
 "VideoDownloadNoPlaybackData" = "この動画の再生データを取得できませんでした。動画を開き直してからお試しください。";
-"VideoDownloadNoStreams" = "この動画の映像と音声の配信データを取得できませんでした。";
-"VideoDownloadTrackCounts" = "%@（映像 URL %lu 件、音声 URL %lu 件）";
+"VideoSABRNoRequest" = "再生中の動画に対応する SABR 配信リクエストが見つかりませんでした。";
+"VideoSABRSessionUnavailable" = "現在の再生セッションからダウンロードを開始できませんでした。";
+"VideoSABRNoFormats" = "この再生セッションには、保存できる形式の映像と音声が揃っていません。";
+"VideoSABRIncomplete" = "サーバーから映像と音声の全体を取得できませんでした。";
 "BackgroundPlayback" = "バックグラウンド再生";
 "BackgroundPlaybackDesc" = "バックグラウンド再生を有効にします";
 

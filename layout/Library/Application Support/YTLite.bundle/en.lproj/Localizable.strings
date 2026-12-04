@@ -7,8 +7,10 @@
 "VideoDownloadInProgress" = "Downloading video…";
 "VideoDownloadUnavailable" = "Could not transfer the video or save it as an MP4 file.";
 "VideoDownloadNoPlaybackData" = "Could not find this video's playback data. Reopen the video and try again.";
-"VideoDownloadNoStreams" = "Could not find both a video track and an audio track to save.";
-"VideoDownloadTrackCounts" = "%@ (video URLs %lu, audio URLs %lu)";
+"VideoSABRNoRequest" = "Could not find the SABR request for the video currently playing.";
+"VideoSABRSessionUnavailable" = "Could not use the current playback session to download this video.";
+"VideoSABRNoFormats" = "This playback session does not have compatible video and audio tracks.";
+"VideoSABRIncomplete" = "The playback server did not send complete video and audio tracks.";
 "BackgroundPlayback" = "Background playback";
 "BackgroundPlaybackDesc" = "Enables background playback.";
 

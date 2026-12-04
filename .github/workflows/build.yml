@@ -85,7 +85,7 @@ jobs:
       - name: Test download playback data compatibility
         run: |
           xcrun clang -fobjc-arc -framework Foundation -framework AVFoundation -framework CoreMedia \
-            source/scripts/test-media-properties.m source/Utils/YTLMediaFeatures.m \
+            source/scripts/test-media-properties.m source/Utils/YTLMediaFeatures.m source/Utils/YTLSABRDownload.m \
             -o "$RUNNER_TEMP/test-media-properties"
           "$RUNNER_TEMP/test-media-properties"
 
