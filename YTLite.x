@@ -477,9 +477,34 @@ static void YTLSaveDownloadedVideo(NSURL *file, BOOL toPhotos) {
 
 @interface YTMainAppControlsOverlayView (YTLVideoDownloads)
 @property(nonatomic, strong) UIButton *ytlVideoDownloadButton;
+- (id)eventsDelegate;
 - (void)ytlUpdateDownloadButtonVisible:(BOOL)visible;
 - (void)ytlDownloadCurrentVideo:(UIButton *)sender;
 @end
+
+static YTPlayerViewController *YTLPlayerForControls(YTMainAppControlsOverlayView *controls) {
+    Class playerClass = %c(YTPlayerViewController);
+    id player = YTLMediaObjectProperty(controls, @selector(playerViewController));
+    if ([player isKindOfClass:playerClass]) return player;
+
+    id overlay = YTLMediaObjectProperty(controls, @selector(eventsDelegate));
+    if ([overlay isKindOfClass:%c(YTMainAppVideoPlayerOverlayViewController)]) {
+        player = YTLMediaObjectProperty(overlay, @selector(delegate));
+        if ([player isKindOfClass:playerClass]) return player;
+    }
+
+    for (UIResponder *responder = controls.nextResponder; responder; responder = responder.nextResponder) {
+        if ([responder isKindOfClass:playerClass]) return (YTPlayerViewController *)responder;
+        if ([responder isKindOfClass:%c(YTPlayerView)]) {
+            player = YTLMediaObjectProperty(responder, @selector(playerViewDelegate));
+            if ([player isKindOfClass:playerClass]) return player;
+        } else if ([responder isKindOfClass:%c(YTWatchViewController)]) {
+            player = YTLMediaObjectProperty(responder, @selector(playerViewController));
+            if ([player isKindOfClass:playerClass]) return player;
+        }
+    }
+    return nil;
+}
 
 %hook YTMainAppControlsOverlayView
 %property (nonatomic, strong) UIButton *ytlVideoDownloadButton;
@@ -494,12 +519,10 @@ static void YTLSaveDownloadedVideo(NSURL *file, BOOL toPhotos) {
 
 %new
 - (void)ytlUpdateDownloadButtonVisible:(BOOL)visible {
-    YTPlayerViewController *player = self.playerViewController;
     BOOL leftToRight = self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionLeftToRight;
     CGRect area = UIEdgeInsetsInsetRect(self.bounds, self.safeAreaInsets);
-    BOOL show = visible && CGRectGetWidth(area) >= 200 && CGRectGetHeight(area) >= 100 &&
-        !ytlBool(@"noPlayerDownloadButton") && player.contentVideoID.length &&
-        (!([player respondsToSelector:@selector(isPlayingAd)] && player.isPlayingAd));
+    BOOL show = visible && self.window && CGRectGetWidth(area) >= 200 && CGRectGetHeight(area) >= 100 &&
+        !ytlBool(@"noPlayerDownloadButton");
     UIButton *button = self.ytlVideoDownloadButton;
     if (show && !button) {
         button = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -522,9 +545,15 @@ static void YTLSaveDownloadedVideo(NSURL *file, BOOL toPhotos) {
 
 %new
 - (void)ytlDownloadCurrentVideo:(UIButton *)sender {
-    YTPlayerViewController *player = self.playerViewController;
-    NSString *videoID = [player.contentVideoID copy];
-    if (!self.window || !videoID.length || ([player respondsToSelector:@selector(isPlayingAd)] && player.isPlayingAd)) return;
+    if (!self.window) return;
+    YTPlayerViewController *player = YTLPlayerForControls(self);
+    if ([player respondsToSelector:@selector(isPlayingAd)] && player.isPlayingAd) return;
+    id identifier = YTLMediaObjectProperty(player, @selector(contentVideoID));
+    if (![identifier isKindOfClass:NSString.class] || ![identifier length]) {
+        YTLVideoToast(@"VideoDownloadNoPlaybackData", player ?: self);
+        return;
+    }
+    NSString *videoID = [identifier copy];
     NSArray *sources = watchResponseSourcesForVideo(player, videoID);
     NSArray *plans = YTLVideoDownloadPlans(sources);
     if (plans.count == 0) {
@@ -572,7 +601,9 @@ static void YTLSaveDownloadedVideo(NSURL *file, BOOL toPhotos) {
     [self ytlUpdateDownloadButtonVisible:visible];
     if (!ytlBool(@"pauseOnOverlay")) return;
 
-    visible ? [self.playerViewController pause] : [self.playerViewController play];
+    YTPlayerViewController *player = YTLPlayerForControls(self);
+    if (visible && [player respondsToSelector:@selector(pause)]) [player pause];
+    if (!visible && [player respondsToSelector:@selector(play)]) [player play];
 }
 %end
 
