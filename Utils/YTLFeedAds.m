@@ -60,3 +60,55 @@ NSArray *YTLFeedEntriesByRemovingAds(NSArray *entries, BOOL removeAds) {
     [filteredEntries removeObjectsAtIndexes:adIndexes];
     return filteredEntries;
 }
+
+YTLFeedKind YTLFeedKindsForTemplate(NSString *templateName) {
+    if (!templateName.length) return 0;
+    NSString *name = templateName.lowercaseString;
+    YTLFeedKind kinds = 0;
+    if ([name containsString:@"shorts_shelf"] || [name containsString:@"shorts-shelf"] ||
+        [name containsString:@"shorts-grid"] || [name containsString:@"shorts_grid"] ||
+        [name containsString:@"shorts_video_cell"] || [name containsString:@"shorts_lockup"] ||
+        [name containsString:@"shorts-lockup"] || [name containsString:@"6shorts"] ||
+        [name containsString:@"reel_shelf"] || [name containsString:@"reel_item"]) kinds |= YTLFeedShorts;
+    if ([name containsString:@"post_shelf"] || [name containsString:@"id.ui.backstage.original_post"] ||
+        [name containsString:@"text_post_root.eml"] || [name containsString:@"post_base_wrapper_slim.eml"] ||
+        [name containsString:@"community_post.eml"] || [name containsString:@"community_post_shelf"]) kinds |= YTLFeedCommunity;
+    if ([name containsString:@"mix-watch"]) kinds |= YTLFeedMix;
+    if ([name containsString:@"yt_outline_radar_live_24pt"] || [name containsString:@"_live.jpg?"] ||
+        [name containsString:@"live_frame.jpg?"] || [name containsString:@"immersive_live_header.eml"]) kinds |= YTLFeedLive;
+    if ([name containsString:@"horizontal_shelf.eml"] || [name containsString:@"news_shelf_inline_playback"] ||
+        [name containsString:@"eml.horizontal-shelf"]) kinds |= YTLFeedHorizontal;
+    if ([name containsString:@"chips_shelf.eml"] && ![name containsString:@"video_lockup"] &&
+        ![name containsString:@"shorts_video"]) kinds |= YTLFeedMoreTopics;
+    if ([name containsString:@"horizontal_gaming_shelf.eml"] || [name containsString:@".com/playables/"] ||
+        [name containsString:@"playables_shelf"]) kinds |= YTLFeedPlayables;
+    return kinds;
+}
+
+YTLFeedKind YTLFeedKindsForEntry(id entry) {
+    YTLFeedKind kinds = 0;
+    if (YTLAdFlagIsSet(entry, @selector(hasReelShelfRenderer)) || YTLAdFlagIsSet(entry, @selector(hasReelItemRenderer))) {
+        kinds |= YTLFeedShorts;
+    }
+    if (YTLAdFlagIsSet(entry, @selector(hasCommunityPostSectionRenderer)) || YTLAdFlagIsSet(entry, @selector(hasBackstagePostRenderer))) {
+        kinds |= YTLFeedCommunity;
+    }
+    if (YTLAdFlagIsSet(entry, @selector(hasAutomixPreviewVideoRenderer))) kinds |= YTLFeedMix;
+    if (YTLAdFlagIsSet(entry, @selector(hasHorizontalCardListRenderer))) kinds |= YTLFeedHorizontal;
+    id element = [entry respondsToSelector:@selector(elementRenderer)] ? [entry elementRenderer] : entry;
+    Class elementClass = objc_lookUpClass("YTIElementRenderer");
+    if ([element isKindOfClass:elementClass]) kinds |= YTLFeedKindsForTemplate([element description]);
+    return kinds;
+}
+
+BOOL YTLIsShortsURL(NSURL *url) {
+    NSString *scheme = url.scheme.lowercaseString;
+    NSString *host = url.host.lowercaseString;
+    NSString *first = url.pathComponents.count > 1 ? [url.pathComponents[1] lowercaseString] : nil;
+    if ([scheme isEqualToString:@"youtube"] || [scheme isEqualToString:@"vnd.youtube"]) {
+        if ([host isEqualToString:@"shorts"]) return YES;
+        if (!host.length) return [first isEqualToString:@"shorts"];
+    }
+    BOOL youtube = [host isEqualToString:@"youtube.com"] || [host hasSuffix:@".youtube.com"];
+    return youtube && [first isEqualToString:@"shorts"];
+}

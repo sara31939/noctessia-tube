@@ -51,6 +51,18 @@ int main(void) {
         NSCAssert(YTLFeedEntriesByRemovingAds(@[layout, wrappedAd, slot, loggedAd], YES).count == 0,
                   @"Drop batches that are entirely ads");
         NSCAssert(YTLIsAdEntry(wrappedAd) && !YTLIsAdEntry(video), @"Recognize ad replacements");
+
+        YTIElementRenderer *shorts = [YTIElementRenderer new];
+        shorts.elementDescription = @"<renderer template=shorts_lockup_view_model>";
+        NSCAssert(YTLFeedKindsForEntry(shorts) == YTLFeedShorts, @"Recognize individual Shorts");
+        NSCAssert(YTLFeedKindsForEntry(video) == 0, @"Preserve normal videos");
+        NSCAssert(YTLFeedKindsForTemplate(@"post_base_wrapper_slim.eml") == YTLFeedCommunity, @"Recognize community posts");
+        NSCAssert(YTLFeedKindsForTemplate(@"horizontal_shelf.eml") == YTLFeedHorizontal, @"Recognize Home shelves");
+        NSCAssert(YTLFeedKindsForTemplate(@"chips_shelf.eml video_lockup") == 0, @"Preserve shelves containing ordinary videos");
+        NSCAssert(YTLIsShortsURL([NSURL URLWithString:@"https://m.youtube.com/shorts/abcdefghijk"]), @"Block Shorts deep links");
+        NSCAssert(YTLIsShortsURL([NSURL URLWithString:@"vnd.youtube://shorts/abcdefghijk"]), @"Block app-scheme Shorts links");
+        NSCAssert(!YTLIsShortsURL([NSURL URLWithString:@"https://www.youtube.com/watch?v=abcdefghijk"]), @"Leave watch links alone");
+        NSCAssert(!YTLIsShortsURL([NSURL URLWithString:@"https://notyoutube.com/shorts/abcdefghijk"]), @"Check the actual host");
     }
     return 0;
 }

@@ -10,7 +10,8 @@
 @interface YTLSponsorState : NSObject
 @property (nonatomic, copy) NSString *videoID;
 @property (nonatomic, strong) NSURLSessionDataTask *request;
-@property (nonatomic, copy) NSArray<NSArray<NSNumber *> *> *segments;
+@property (nonatomic, copy) NSArray<NSString *> *categories;
+@property (nonatomic, copy) NSArray<NSDictionary *> *segments;
 @property (nonatomic) NSTimeInterval nextRequest;
 @property (nonatomic) NSTimeInterval nextSeek;
 @end
@@ -25,44 +26,75 @@ static BOOL YTLValidVideoID(NSString *videoID) {
     return [videoID rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound;
 }
 
-static NSArray<NSArray<NSNumber *> *> *YTLSponsorSegments(NSData *data, NSString *videoID) {
+NSArray<NSString *> *YTLSponsorCategories(void) {
+    return @[@"sponsor", @"selfpromo", @"interaction", @"intro", @"outro", @"preview", @"music_offtopic", @"filler"];
+}
+
+NSArray<NSDictionary *> *YTLSponsorSegments(NSData *data, NSString *videoID, NSArray<NSString *> *categories) {
+    if (!data.length) return nil;
     id payload = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
     if (![payload isKindOfClass:NSArray.class]) return nil;
-    NSMutableArray *ranges = [NSMutableArray array];
+    NSMutableArray *segments = [NSMutableArray array];
     for (id result in payload) {
         if (![result isKindOfClass:NSDictionary.class] || ![videoID isEqual:result[@"videoID"]]) continue;
-        id segments = result[@"segments"];
-        if (![segments isKindOfClass:NSArray.class]) continue;
-        for (id entry in segments) {
-            if (![entry isKindOfClass:NSDictionary.class] || ![@"sponsor" isEqual:entry[@"category"]] ||
-                ![@"skip" isEqual:entry[@"actionType"]]) continue;
+        id entries = result[@"segments"];
+        if (![entries isKindOfClass:NSArray.class]) continue;
+        for (NSDictionary *entry in entries) {
+            if (![entry isKindOfClass:NSDictionary.class] || ![entry[@"category"] isKindOfClass:NSString.class] ||
+                ![categories containsObject:entry[@"category"]] || ![@"skip" isEqual:entry[@"actionType"]]) continue;
             id range = entry[@"segment"];
             if (![range isKindOfClass:NSArray.class] || [range count] != 2) continue;
             if (![range[0] isKindOfClass:NSNumber.class] || ![range[1] isKindOfClass:NSNumber.class]) continue;
             double start = [range[0] doubleValue];
             double end = [range[1] doubleValue];
-            if (isfinite(start) && isfinite(end) && start >= 0 && end > start) [ranges addObject:range];
+            if (isfinite(start) && isfinite(end) && start >= 0 && end > start) {
+                [segments addObject:entry];
+            }
         }
     }
-    return ranges;
+    return segments.copy;
+}
+
+NSTimeInterval YTLSponsorSkipPosition(NSArray<NSDictionary *> *segments, NSTimeInterval time, NSTimeInterval duration) {
+    if (!isfinite(time) || !isfinite(duration) || time < 0 || duration <= time) return time;
+    double destination = time;
+    // Merge overlapping ranges so a single seek clears all adjacent enabled segments.
+    for (NSUInteger pass = 0; pass < segments.count; pass++) {
+        double previous = destination;
+        for (NSDictionary *segment in segments) {
+            NSArray<NSNumber *> *range = segment[@"segment"];
+            double end = range[1].doubleValue;
+            id reportedDuration = segment[@"videoDuration"];
+            if ([reportedDuration isKindOfClass:NSNumber.class] && [reportedDuration doubleValue] > 0 &&
+                fabs([reportedDuration doubleValue] - duration) > MAX(3.0, duration * 0.01)) continue;
+            if (range[0].doubleValue <= destination && end <= duration + 0.5) {
+                destination = MAX(destination, end);
+            }
+        }
+        if (destination == previous) break;
+    }
+    return destination - time > 0.15 ? MIN(destination + 0.05, duration) : time;
 }
 
 static void YTLFetchSponsorSegments(YTLSponsorState *state, NSTimeInterval now) {
     NSString *videoID = state.videoID;
+    NSArray<NSString *> *categories = state.categories;
     NSData *bytes = [videoID dataUsingEncoding:NSUTF8StringEncoding];
     unsigned char hash[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256(bytes.bytes, (CC_LONG)bytes.length, hash);
+    NSData *categoryData = [NSJSONSerialization dataWithJSONObject:categories options:0 error:NULL];
+    NSString *categoryJSON = [[NSString alloc] initWithData:categoryData encoding:NSUTF8StringEncoding];
     NSURLComponents *endpoint = [NSURLComponents componentsWithString:@"https://sponsor.ajay.app"];
     endpoint.path = [NSString stringWithFormat:@"/api/skipSegments/%02x%02x", hash[0], hash[1]];
-    endpoint.queryItems = @[[NSURLQueryItem queryItemWithName:@"categories" value:@"[\"sponsor\"]"]];
-    state.nextRequest = now + 60;
+    endpoint.queryItems = @[[NSURLQueryItem queryItemWithName:@"categories" value:categoryJSON]];
+    state.nextRequest = now + 30;
     __weak YTLSponsorState *weakState = state;
     state.request = [NSURLSession.sharedSession dataTaskWithURL:endpoint.URL completionHandler:
         ^(NSData *data, NSURLResponse *response, NSError *error) {
             NSInteger status = [(NSHTTPURLResponse *)response statusCode];
             NSArray *segments = nil;
-            if (status == 404) segments = @[];
-            if (!error && status == 200 && data.length) segments = YTLSponsorSegments(data, videoID);
+            if (!error && status == 404) segments = @[];
+            if (!error && status == 200) segments = YTLSponsorSegments(data, videoID, categories);
             dispatch_async(dispatch_get_main_queue(), ^{
                 YTLSponsorState *target = weakState;
                 target.request = nil;
@@ -72,29 +104,30 @@ static void YTLFetchSponsorSegments(YTLSponsorState *state, NSTimeInterval now) 
     [state.request resume];
 }
 
-void YTLSkipSponsorSegment(id player, NSString *videoID, NSTimeInterval time,
-                           NSTimeInterval duration, void (^seek)(NSTimeInterval)) {
-    if (!YTLValidVideoID(videoID) || !isfinite(time) || !isfinite(duration) || duration <= 0) return;
+void YTLSkipSponsorSegment(id player, NSString *videoID, NSTimeInterval time, NSTimeInterval duration,
+                           NSArray<NSString *> *categories, void (^seek)(NSTimeInterval)) {
     static char stateKey;
     YTLSponsorState *state = objc_getAssociatedObject(player, &stateKey);
-    if (![state.videoID isEqualToString:videoID]) {
+    if (!categories.count || !YTLValidVideoID(videoID)) {
+        [state.request cancel];
+        if (state) objc_setAssociatedObject(player, &stateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    if (![state.videoID isEqualToString:videoID] || ![state.categories isEqualToArray:categories]) {
         [state.request cancel];
         state = [YTLSponsorState new];
         state.videoID = videoID;
+        state.categories = categories;
         objc_setAssociatedObject(player, &stateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     if (!state.segments && !state.request && now >= state.nextRequest) YTLFetchSponsorSegments(state, now);
     if (now < state.nextSeek) return;
 
-    NSTimeInterval destination = time;
-    for (NSArray<NSNumber *> *range in state.segments) {
-        double end = range[1].doubleValue;
-        if (time >= range[0].doubleValue && end <= duration + 0.5) destination = MAX(destination, end);
-    }
-    if (destination - time > 0.15) {
+    NSTimeInterval destination = YTLSponsorSkipPosition(state.segments, time, duration);
+    if (destination > time) {
         state.nextSeek = now + 1;
-        seek(MIN(destination + 0.05, duration));
+        seek(destination);
     }
 }
 

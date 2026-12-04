@@ -3,11 +3,6 @@
 #import "Utils/YTLMediaFeatures.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
-#import "../protobuf/objectivec/GPBDescriptor.h"
-
-@interface GPBMessage (YTLReelExtensions)
-- (NSArray<GPBExtensionDescriptor *> *)extensionsCurrentlySet;
-@end
 
 static UIImage *YTImageNamed(NSString *imageName) {
     return [UIImage imageNamed:imageName inBundle:[NSBundle mainBundle] compatibleWithTraitCollection:nil];
@@ -128,15 +123,7 @@ static BOOL YTLIsPremiumOfferIdentifier(NSString *identifier) {
 - (BOOL)hasShoppingCompanionAdRenderer { return ytlBool(@"noAds") ? NO : %orig; }
 
 - (NSData *)elementData {
-    NSString *description = self.description;
-    NSArray *shortsToRemove = @[@"shorts_shelf.eml", @"shorts_video_cell.eml", @"6Shorts"];
-    for (NSString *shorts in shortsToRemove) {
-        if (ytlBool(@"hideShorts") && [description containsString:shorts] && ![description containsString:@"history*"]) {
-            return nil;
-        }
-    }
-
-    return %orig;
+    return (YTLFeedKindsForTemplate(self.description) & YTLFeedShorts) ? nil : %orig;
 }
 %end
 
@@ -148,10 +135,45 @@ static BOOL YTLIsPremiumOfferEntry(id entry) {
     return name.length <= 96 && YTLIsPremiumOfferIdentifier(name);
 }
 
-static NSIndexSet *YTLAdEntryIndexes(NSArray *entries, BOOL removeAds) {
+static BOOL YTLIsHomeFeed(UIResponder *responder) {
+    for (; responder;) {
+        if ([responder isKindOfClass:%c(YTBrowseViewController)]) {
+            return [YTLMediaObjectProperty(responder, @selector(browseIdentifier)) isEqual:@"FEwhat_to_watch"];
+        }
+        UIViewController *controller = [responder isKindOfClass:UIViewController.class] ? (UIViewController *)responder : nil;
+        responder = controller.parentViewController ?: responder.nextResponder;
+    }
+    return NO;
+}
+
+static YTLFeedKind YTLHiddenFeedKinds(BOOL home) {
+    YTLFeedKind kinds = YTLFeedShorts;
+    if (ytlBool(@"hideCommunityPosts")) kinds |= YTLFeedCommunity;
+    if (ytlBool(@"hideMixPlaylists")) kinds |= YTLFeedMix;
+    if (ytlBool(@"hideMoreTopicsChip")) kinds |= YTLFeedMoreTopics;
+    if (ytlBool(@"hidePlayables")) kinds |= YTLFeedPlayables;
+    if (home && ytlBool(@"hideHorizontalFeeds")) kinds |= YTLFeedHorizontal;
+    if (home && ytlBool(@"hideLiveInFeed")) kinds |= YTLFeedLive;
+    return kinds;
+}
+
+static BOOL YTLShouldRemoveFeedEntry(id entry, BOOL removeAds, YTLFeedKind hiddenKinds) {
+    return YTLIsPremiumOfferEntry(entry) || (removeAds && YTLIsAdEntry(entry)) ||
+        (YTLFeedKindsForEntry(entry) & hiddenKinds) != 0;
+}
+
+static NSIndexSet *YTLFilteredFeedIndexes(NSArray *entries, BOOL removeAds, YTLFeedKind hiddenKinds) {
     return [entries indexesOfObjectsPassingTest:^BOOL(id entry, NSUInteger index, BOOL *stop) {
-        return YTLIsPremiumOfferEntry(entry) || (removeAds && YTLIsAdEntry(entry));
+        return YTLShouldRemoveFeedEntry(entry, removeAds, hiddenKinds);
     }];
+}
+
+static NSArray *YTLFilteredFeedEntries(NSArray *entries) {
+    NSIndexSet *indexes = YTLFilteredFeedIndexes(entries, ytlBool(@"noAds"), YTLHiddenFeedKinds(NO));
+    if (!indexes.count) return entries;
+    NSMutableArray *filtered = [entries mutableCopy];
+    [filtered removeObjectsAtIndexes:indexes];
+    return filtered;
 }
 
 %hook YTSectionListViewController
@@ -163,27 +185,28 @@ static NSIndexSet *YTLAdEntryIndexes(NSArray *entries, BOOL removeAds) {
 
     NSArray<YTISectionListSupportedRenderers *> *sections = model.contentsArray;
     BOOL removeAds = ytlBool(@"noAds");
-    NSMutableIndexSet *adSections = [NSMutableIndexSet indexSet];
+    YTLFeedKind hiddenKinds = YTLHiddenFeedKinds(YTLIsHomeFeed((UIResponder *)self));
+    NSMutableIndexSet *hiddenSections = [NSMutableIndexSet indexSet];
     YTISectionListRenderer *filteredModel = nil;
     for (NSUInteger index = 0; index < sections.count; index++) {
         YTISectionListSupportedRenderers *section = sections[index];
-        if (YTLIsPremiumOfferEntry(section) || (removeAds && YTLIsAdEntry(section))) {
-            [adSections addIndex:index];
+        if (YTLShouldRemoveFeedEntry(section, removeAds, hiddenKinds)) {
+            [hiddenSections addIndex:index];
             continue;
         }
         NSArray *items = section.itemSectionRenderer.contentsArray;
-        NSIndexSet *adItems = YTLAdEntryIndexes(items, removeAds);
-        if (adItems.count == 0) continue;
-        if (adItems.count == items.count) {
-            [adSections addIndex:index];
+        NSIndexSet *hiddenItems = YTLFilteredFeedIndexes(items, removeAds, hiddenKinds);
+        if (hiddenItems.count == 0) continue;
+        if (hiddenItems.count == items.count) {
+            [hiddenSections addIndex:index];
         } else {
             if (!filteredModel) filteredModel = [model copy];
-            [filteredModel.contentsArray[index].itemSectionRenderer.contentsArray removeObjectsAtIndexes:adItems];
+            [filteredModel.contentsArray[index].itemSectionRenderer.contentsArray removeObjectsAtIndexes:hiddenItems];
         }
     }
-    if (adSections.count) {
+    if (hiddenSections.count) {
         if (!filteredModel) filteredModel = [model copy];
-        [filteredModel.contentsArray removeObjectsAtIndexes:adSections];
+        [filteredModel.contentsArray removeObjectsAtIndexes:hiddenSections];
     }
     %orig(filteredModel ?: model);
 }
@@ -192,20 +215,20 @@ static NSIndexSet *YTLAdEntryIndexes(NSArray *entries, BOOL removeAds) {
 // The feed can add entries after the section list has been loaded.
 %hook YTArraySectionViewModel
 - (instancetype)initWithEntries:(NSArray *)entries {
-    return %orig(YTLFeedEntriesByRemovingAds(entries, ytlBool(@"noAds")));
+    return %orig(YTLFilteredFeedEntries(entries));
 }
 
 - (instancetype)initWithTransform:(id)transform entries:(NSArray *)entries {
-    return %orig(transform, YTLFeedEntriesByRemovingAds(entries, ytlBool(@"noAds")));
+    return %orig(transform, YTLFilteredFeedEntries(entries));
 }
 
 - (void)insertEntries:(NSArray *)entries atIndex:(NSUInteger)index {
-    NSArray *filtered = YTLFeedEntriesByRemovingAds(entries, ytlBool(@"noAds"));
+    NSArray *filtered = YTLFilteredFeedEntries(entries);
     if (filtered == entries || filtered.count) %orig(filtered, index);
 }
 
 - (void)replaceEntry:(id)oldEntry withEntry:(id)newEntry {
-    if (!ytlBool(@"noAds") || !YTLIsAdEntry(newEntry)) %orig;
+    if (!YTLShouldRemoveFeedEntry(newEntry, ytlBool(@"noAds"), YTLHiddenFeedKinds(NO))) %orig;
 }
 %end
 
@@ -232,54 +255,6 @@ static BOOL YTLIsAdPanelCommand(id command) {
 - (id)createNavigationControllerWithRootShowCommand:(id)command parentResponder:(id)parent delegate:(id)delegate {
     if (ytlBool(@"noAds") && YTLIsAdPanelCommand(command)) return nil;
     return %orig;
-}
-%end
-
-@protocol YTLReelAdModel
-- (int)videoType;
-- (id)renderer;
-- (GPBMessage *)customData;
-@end
-
-static BOOL YTLIsReelAd(id<YTLReelAdModel> model) {
-    // YouTube's reel model uses video type 3 for video ads.
-    if ([(id)model respondsToSelector:@selector(videoType)] && model.videoType == 3) return YES;
-    if (![(id)model isKindOfClass:%c(YTReelNonVideoContentModel)]) return NO;
-
-    GPBMessage *customData = [(id<YTLReelAdModel>)model.renderer customData];
-    if (![customData respondsToSelector:@selector(extensionsCurrentlySet)]) return NO;
-    for (GPBExtensionDescriptor *extension in customData.extensionsCurrentlySet) {
-        if ([extension.singletonName hasSuffix:@"_reelNonVideoAdsCustomData"]) return YES;
-    }
-    return NO;
-}
-
-static id YTLFilterReelModel(id model) {
-    return ytlBool(@"noAds") && YTLIsReelAd(model) ? nil : model;
-}
-
-%hook YTReelContentModel
-+ (id)makeContentModelForEntry:(id)entry { return YTLFilterReelModel(%orig); }
-%end
-
-%hook YTReelDataSource
-- (id)makeContentModelForEntry:(id)entry { return YTLFilterReelModel(%orig); }
-%end
-
-%hook YTReelInfinitePlaybackDataSource
-- (id)makeContentModelForEntry:(id)entry { return YTLFilterReelModel(%orig); }
-
-- (void)setReels:(NSMutableOrderedSet *)reels {
-    if (ytlBool(@"noAds")) {
-        NSIndexSet *adIndexes = [reels indexesOfObjectsPassingTest:^BOOL(id model, NSUInteger index, BOOL *stop) {
-            return YTLIsReelAd(model);
-        }];
-        if (adIndexes.count) {
-            reels = [reels mutableCopy];
-            [reels removeObjectsAtIndexes:adIndexes];
-        }
-    }
-    %orig(reels);
 }
 %end
 
@@ -715,6 +690,8 @@ static void YTLDrawDownloadProgress(CGContextRef context, CGRect bounds, CGFloat
 @property (nonatomic) UIBackgroundTaskIdentifier backgroundTask;
 @property (nonatomic) float fraction;
 @property (nonatomic) BOOL saveToPhotos;
+@property (nonatomic) BOOL askDestination;
+@property (nonatomic) NSInteger preferredHeight;
 @property (nonatomic) BOOL finished;
 @property (nonatomic) BOOL savingPhotos;
 @property (nonatomic) BOOL presentationScheduled;
@@ -850,6 +827,28 @@ static YTLVideoDownload *YTLCurrentDownload;
         return;
     }
 
+    if (self.file && self.askDestination) {
+        self.askDestination = NO;
+        __weak YTLVideoDownload *download = self;
+        UIAlertController *picker = [UIAlertController alertControllerWithTitle:LOC(@"VideoDownloadDestination")
+            message:self.videoTitle preferredStyle:UIAlertControllerStyleAlert];
+        [picker addAction:[UIAlertAction actionWithTitle:LOC(@"VideoSaveToPhotos") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+            download.saveToPhotos = YES;
+            [download presentResultWhenReady];
+        }]];
+        [picker addAction:[UIAlertAction actionWithTitle:LOC(@"VideoSaveToFiles") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+            [download presentResultWhenReady];
+        }]];
+        [picker addAction:[UIAlertAction actionWithTitle:LOC(@"Cancel") style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *action) {
+            YTLVideoDownload *job = download;
+            YTLRemoveVideoDownload(job.file);
+            job.file = nil;
+            if (YTLCurrentDownload == job) YTLCurrentDownload = nil;
+        }]];
+        [presenter presentViewController:picker animated:YES completion:nil];
+        return;
+    }
+
     if (self.file && self.saveToPhotos) {
         self.saveToPhotos = NO;
         self.savingPhotos = YES;
@@ -973,6 +972,12 @@ static void YTLChooseVideoDownloadHeight(YTLVideoDownload *download, NSString *v
     NSMutableSet<NSNumber *> *heights = [NSMutableSet setWithArray:directPlans.allKeys];
     [heights addObjectsFromArray:sabrHeights];
     [heights removeObject:@0];
+    NSInteger preferred = download.preferredHeight;
+    if (preferred == -1 || (preferred > 0 && [heights containsObject:@(preferred)])) {
+        NSInteger height = MAX(preferred, 0);
+        YTLStartSelectedVideoDownload(download, videoID, directPlans[@(height)], request, height);
+        return;
+    }
     NSArray<NSNumber *> *sortedHeights = [heights.allObjects sortedArrayUsingComparator:^NSComparisonResult(NSNumber *left, NSNumber *right) {
         return [right compare:left];
     }];
@@ -983,8 +988,13 @@ static void YTLChooseVideoDownloadHeight(YTLVideoDownload *download, NSString *v
     download.pendingResolutionPicker = ^(UIViewController *presenter) {
         YTLVideoDownload *job = active;
         if (!job || job.finished) return;
+        NSString *message = job.videoTitle;
+        if (preferred > 0) {
+            NSString *notice = [NSString stringWithFormat:LOC(@"VideoDownloadPreferredUnavailable"), (long)preferred];
+            message = message.length ? [NSString stringWithFormat:@"%@\n\n%@", message, notice] : notice;
+        }
         UIAlertController *picker = [UIAlertController alertControllerWithTitle:LOC(@"VideoDownloadResolution")
-            message:job.videoTitle preferredStyle:UIAlertControllerStyleAlert];
+            message:message preferredStyle:UIAlertControllerStyleAlert];
         [picker addAction:[UIAlertAction actionWithTitle:LOC(@"VideoDownloadAutoResolution") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
             YTLStartSelectedVideoDownload(active, videoID, directPlans[@0], request, 0);
         }]];
@@ -1008,6 +1018,11 @@ static void YTLChooseVideoDownloadHeight(YTLVideoDownload *download, NSString *v
 - (void)ytlUpdateDownloadButtonVisible:(BOOL)visible;
 - (void)ytlDownloadCurrentVideo:(UIButton *)sender;
 @end
+
+static BOOL YTLDownloadButtonEnabled(void) {
+    return [[YTLUserDefaults standardUserDefaults] objectForKey:@"downloadButtonEnabled"] ?
+        ytlBool(@"downloadButtonEnabled") : !ytlBool(@"noPlayerDownloadButton");
+}
 
 static YTPlayerViewController *YTLPlayerForControls(YTMainAppControlsOverlayView *controls) {
     Class playerClass = %c(YTPlayerViewController);
@@ -1049,7 +1064,7 @@ static YTPlayerViewController *YTLPlayerForControls(YTMainAppControlsOverlayView
     BOOL leftToRight = self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionLeftToRight;
     CGRect area = UIEdgeInsetsInsetRect(self.bounds, self.safeAreaInsets);
     BOOL show = visible && self.window && CGRectGetWidth(area) >= 200 && CGRectGetHeight(area) >= 100 &&
-        !ytlBool(@"noPlayerDownloadButton");
+        YTLDownloadButtonEnabled();
     UIButton *button = self.ytlVideoDownloadButton;
     if (show && !button) {
         button = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -1072,7 +1087,7 @@ static YTPlayerViewController *YTLPlayerForControls(YTMainAppControlsOverlayView
 
 %new
 - (void)ytlDownloadCurrentVideo:(UIButton *)sender {
-    if (!self.window) return;
+    if (!self.window || !YTLDownloadButtonEnabled()) return;
     if (YTLCurrentDownload) {
         [YTLCurrentDownload showProgress];
         return;
@@ -1088,7 +1103,10 @@ static YTPlayerViewController *YTLPlayerForControls(YTMainAppControlsOverlayView
     YTLVideoDownload *download = [YTLVideoDownload new];
     download.videoTitle = YTLPlaybackTitleFromSources(watchResponseSourcesForVideo(player, videoID));
     YTLCurrentDownload = download;
-    download.saveToPhotos = ytlBool(@"saveDownloadsToPhotos");
+    NSInteger destination = ytlInt(@"downloadDestination");
+    download.saveToPhotos = destination == 1 || (destination == 0 && ytlBool(@"saveDownloadsToPhotos"));
+    download.askDestination = destination == 3;
+    download.preferredHeight = ytlInt(@"downloadHeight");
     NSDictionary *directPlans = YTLWatchDownloadPlansByHeight(player, videoID);
     NSURLRequest *request = YTLWatchSABRRequest(player, videoID);
     if (directPlans[@0] || request) {
@@ -1323,29 +1341,27 @@ void addEndTime(YTPlayerViewController *self, YTSingleVideoController *video, YT
     }
 }
 
-void autoSkipShorts(YTPlayerViewController *self, YTSingleVideoController *video, YTSingleVideoTime *time) {
-    if (!ytlBool(@"autoSkipShorts")) return;
-
-    if (floor(time.time) >= floor(video.totalMediaTime)) {
-        if ([self.parentViewController isKindOfClass:%c(YTShortsPlayerViewController)]) {
-            YTShortsPlayerViewController *shortsVC = (YTShortsPlayerViewController *)self.parentViewController;
-
-            if ([shortsVC respondsToSelector:@selector(reelContentViewRequestsAdvanceToNextVideo:)]) {
-                [shortsVC performSelector:@selector(reelContentViewRequestsAdvanceToNextVideo:)];
-            }
-        }
-    }
-}
-
 static void updateSponsorBlock(YTPlayerViewController *player, YTSingleVideoController *video, YTSingleVideoTime *time) {
-    if (!ytlBool(@"sponsorBlock") || ![player respondsToSelector:@selector(seekToTime:)]) return;
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ updateSponsorBlock(player, video, time); });
         return;
     }
-    if (video != player.activeVideo || ([player respondsToSelector:@selector(isPlayingAd)] && player.isPlayingAd)) return;
-    YTLSkipSponsorSegment(player, player.contentVideoID, time.time, video.totalMediaTime, ^(NSTimeInterval position) {
+    if (![player respondsToSelector:@selector(seekToTime:)] ||
+        ([player respondsToSelector:@selector(isPlayingAd)] && player.isPlayingAd)) return;
+
+    YTSingleVideoController *active = player.activeVideo;
+    NSString *videoID = player.contentVideoID;
+    if (!videoID.length || !active || !time) return;
+    if (video != active && ![videoID isEqual:YTLPlaybackVideoID(YTLActiveVideoData(video))]) return;
+    NSMutableArray *enabled = [NSMutableArray array];
+    if (ytlBool(@"sponsorBlock")) {
+        for (NSString *category in YTLSponsorCategories()) {
+            if (ytlBool([@"sb_" stringByAppendingString:category])) [enabled addObject:category];
+        }
+    }
+    YTLSkipSponsorSegment(player, videoID, time.time, active.totalMediaTime, enabled, ^(NSTimeInterval position) {
         [player seekToTime:position];
+        if (ytlBool(@"sponsorBlockNotifications")) YTLVideoToast(@"SponsorBlockSkipped", player);
     });
 }
 
@@ -1366,7 +1382,6 @@ static void updateSponsorBlock(YTPlayerViewController *player, YTSingleVideoCont
 
     if (ytlInt(@"wiFiQualityIndex") != 0 || ytlInt(@"cellQualityIndex") != 0) [self performSelector:@selector(autoQuality) withObject:nil afterDelay:1.0];
     if (ytlBool(@"autoFullscreen")) [self performSelector:@selector(autoFullscreen) withObject:nil afterDelay:0.75];
-    if (ytlBool(@"shortsToRegular")) [self performSelector:@selector(shortsToRegular) withObject:nil afterDelay:0.75];
     if (ytlInt(@"autoSpeedIndex") != 3) [self performSelector:@selector(setAutoSpeed) withObject:nil afterDelay:0.75];
     if (ytlBool(@"disableAutoCaptions")) [self performSelector:@selector(turnOffCaptions) withObject:nil afterDelay:1.0];
 }
@@ -1375,16 +1390,6 @@ static void updateSponsorBlock(YTPlayerViewController *player, YTSingleVideoCont
 - (void)autoFullscreen {
     YTWatchController *watchController = [self valueForKey:@"_UIDelegate"];
     [watchController showFullScreen];
-}
-
-%new
-- (void)shortsToRegular {
-    if (self.contentVideoID != nil && [self.parentViewController isKindOfClass:NSClassFromString(@"YTShortsPlayerViewController")]) {
-        NSString *vidLink = [NSString stringWithFormat:@"vnd.youtube://%@", self.contentVideoID];
-        if ([[UIApplication sharedApplication] canOpenURL:[NSURL URLWithString:vidLink]]) {
-            [[UIApplication sharedApplication] openURL:[NSURL URLWithString:vidLink] options:@{} completionHandler:nil];
-        }
-    }
 }
 
 %new
@@ -1475,7 +1480,6 @@ static void updateSponsorBlock(YTPlayerViewController *player, YTSingleVideoCont
     %orig;
 
     addEndTime(self, video, time);
-    autoSkipShorts(self, video, time);
     updateSponsorBlock(self, video, time);
 }
 
@@ -1483,7 +1487,6 @@ static void updateSponsorBlock(YTPlayerViewController *player, YTSingleVideoCont
     %orig;
 
     addEndTime(self, video, time);
-    autoSkipShorts(self, video, time);
     updateSponsorBlock(self, video, time);
 }
 %end
@@ -1541,16 +1544,6 @@ static void updateSponsorBlock(YTPlayerViewController *player, YTSingleVideoCont
     if ([self.accessibilityIdentifier isEqualToString:@"id.playlist.playall.button"]) {
         label.adjustsFontSizeToFitWidth = YES;
     }
-
-    return label;
-}
-%end
-
-// Fit Shorts Button Labels For Localizations
-%hook YTReelPlayerButton
-- (UILabel *)titleLabel {
-    UILabel *label = %orig;
-    label.adjustsFontSizeToFitWidth = YES;
 
     return label;
 }
@@ -1623,7 +1616,7 @@ static BOOL findCell(ASNodeController *nodeController, NSArray <NSString *> *ide
     return NO;
 }
 
-static BOOL shouldHideFeedNode(ASCellNode *node) {
+static BOOL shouldHideFeedNode(ASCellNode *node, BOOL home) {
     NSString *identifier = node.accessibilityIdentifier;
     NSString *label = node.accessibilityLabel;
     return YTLIsPremiumOfferIdentifier(identifier) ||
@@ -1632,8 +1625,7 @@ static BOOL shouldHideFeedNode(ASCellNode *node) {
         [label isEqualToString:@"YouTube Premium に加入"] ||
         [identifier isEqualToString:@"statement_banner.view"] ||
         (ytlBool(@"noAds") && [identifier isEqualToString:@"eml.expandable_metadata.vpp"]) ||
-        (ytlBool(@"hideShorts") && ([identifier isEqualToString:@"eml.shorts-grid"] ||
-                                  [identifier isEqualToString:@"eml.shorts-shelf"]));
+        (YTLFeedKindsForTemplate(identifier) & YTLHiddenFeedKinds(home)) != 0;
 }
 
 @interface ASCollectionElement (NoctessiaFeed)
@@ -1643,7 +1635,7 @@ static BOOL shouldHideFeedNode(ASCellNode *node) {
 %hook ASCollectionView
 - (CGSize)sizeForElement:(ASCollectionElement *)element {
     if ([self isKindOfClass:%c(YTAsyncCollectionView)] && [element respondsToSelector:@selector(nodeIfAllocated)] &&
-        shouldHideFeedNode([element nodeIfAllocated])) {
+        shouldHideFeedNode([element nodeIfAllocated], YTLIsHomeFeed(self))) {
         return CGSizeZero;
     }
 
@@ -1688,11 +1680,13 @@ static void restoreFeedCell(UICollectionViewCell *cell) {
 %hook YTAsyncCollectionView
 - (id)cellForItemAtIndexPath:(NSIndexPath *)indexPath {
     UICollectionViewCell *cell = %orig;
-    BOOL hide = ([cell isKindOfClass:%c(YTReelShelfCell)] && ytlBool(@"hideShorts")) ||
-                ([cell isKindOfClass:%c(YTHorizontalCardListCell)] && ytlBool(@"noContinueWatching"));
+    BOOL home = YTLIsHomeFeed(self);
+    BOOL hide = [cell isKindOfClass:%c(YTReelShelfCell)] ||
+        ([cell isKindOfClass:%c(YTHorizontalCardListCell)] &&
+            (ytlBool(@"noContinueWatching") || (home && ytlBool(@"hideHorizontalFeeds"))));
 
     if ([cell isKindOfClass:%c(_ASCollectionViewCell)] && [cell respondsToSelector:@selector(node)]) {
-        hide = hide || shouldHideFeedNode([(_ASCollectionViewCell *)cell node]);
+        hide = hide || shouldHideFeedNode([(_ASCollectionViewCell *)cell node], home);
     }
 
     // YouTube owns the collection's data source. Leave its item indexes intact.
@@ -1706,141 +1700,28 @@ static void restoreFeedCell(UICollectionViewCell *cell) {
 }
 %end
 
-// Shorts Progress Bar (https://github.com/PoomSmart/YTShortsProgress)
-%hook YTReelPlayerViewController
-- (BOOL)shouldEnablePlayerBar { return ytlBool(@"shortsProgress") ? YES : NO; }
-- (BOOL)shouldAlwaysEnablePlayerBar { return ytlBool(@"shortsProgress") ? YES : NO; }
-- (BOOL)shouldEnablePlayerBarOnlyOnPause { return ytlBool(@"shortsProgress") ? NO : YES; }
-%end
-
-%hook YTReelPlayerViewControllerSub
-- (BOOL)shouldEnablePlayerBar { return ytlBool(@"shortsProgress") ? YES : NO; }
-- (BOOL)shouldAlwaysEnablePlayerBar { return ytlBool(@"shortsProgress") ? YES : NO; }
-- (BOOL)shouldEnablePlayerBarOnlyOnPause { return ytlBool(@"shortsProgress") ? NO : YES; }
-%end
-
-%hook YTShortsPlayerViewController
-- (BOOL)shouldAlwaysEnablePlayerBar { return ytlBool(@"shortsProgress") ? YES : NO; }
-- (BOOL)shouldEnablePlayerBarOnlyOnPause { return ytlBool(@"shortsProgress") ? NO : YES; }
-%end
-
-%hook YTColdConfig
-- (BOOL)iosEnableVideoPlayerScrubber { return ytlBool(@"shortsProgress") ? YES : NO; }
-- (BOOL)mobileShortsTabInlined { return ytlBool(@"shortsProgress") ? YES : NO; }
-- (BOOL)iosUseSystemVolumeControlInFullscreen { return ytlBool(@"stockVolumeHUD") ? YES : NO; }
-%end
-
-%hook YTHotConfig
-- (BOOL)enablePlayerBarForVerticalVideoWhenControlsHiddenInFullscreen { return ytlBool(@"shortsProgress") ? YES : NO; }
-%end
-
-// Dont Startup Shorts
 %hook YTShortsStartupCoordinator
-- (id)evaluateResumeToShorts { return ytlBool(@"resumeShorts") ? nil : %orig; }
+- (id)evaluateResumeToShorts { return nil; }
 %end
 
-// Hide Shorts Elements
-%hook YTReelPausedStateCarouselView
-- (void)setPausedStateCarouselVisible:(BOOL)arg1 animated:(BOOL)arg2 { ytlBool(@"hideShortsSubscriptions") ? %orig(arg1 = NO, arg2) : %orig; }
-%end
-
-%hook YTReelWatchPlaybackOverlayView
-- (void)setReelLikeButton:(id)arg1 { if (!ytlBool(@"hideShortsLike")) %orig; }
-- (void)setReelDislikeButton:(id)arg1 { if (!ytlBool(@"hideShortsDislike")) %orig; }
-- (void)setViewCommentButton:(id)arg1 { if (!ytlBool(@"hideShortsComments")) %orig; }
-- (void)setRemixButton:(id)arg1 { if (!ytlBool(@"hideShortsRemix")) %orig; }
-- (void)setShareButton:(id)arg1 { if (!ytlBool(@"hideShortsShare")) %orig; }
-- (void)setNativePivotButton:(id)arg1 { if (!ytlBool(@"hideShortsAvatars")) %orig; }
-- (void)setPivotButtonElementRenderer:(id)arg1 { if (!ytlBool(@"hideShortsAvatars")) %orig; }
-%end
-
-%hook YTReelHeaderView
-- (void)setTitleLabelVisible:(BOOL)arg1 animated:(BOOL)arg2 { ytlBool(@"hideShortsLogo") ? %orig(arg1 = NO, arg2) : %orig; }
-%end
-
-%hook YTReelTransparentStackView
-- (void)layoutSubviews {
-    %orig;
-
-    for (YTQTMButton *button in self.subviews) {
-        if ([button respondsToSelector:@selector(buttonRenderer)]) {
-            if (ytlBool(@"hideShortsSearch") && button.buttonRenderer.icon.iconType == 1045) button.hidden = YES;
-            if (ytlBool(@"hideShortsCamera") && button.buttonRenderer.icon.iconType == 1046) button.hidden = YES;
-            if (ytlBool(@"hideShortsMore") && button.buttonRenderer.icon.iconType == 1047) button.hidden = YES;
-        }
-    }
+%hook YTAppDelegate
+- (BOOL)application:(UIApplication *)application openURL:(NSURL *)url sourceApplication:(NSString *)source annotation:(id)annotation {
+    return YTLIsShortsURL(url) ? NO : %orig;
 }
 %end
 
-%hook YTReelWatchHeaderView
-- (void)setChannelBarElementRenderer:(id)renderer { if (!ytlBool(@"hideShortsChannelName")) %orig; }
-- (void)setHeaderRenderer:(id)renderer { if (!ytlBool(@"hideShortsDescription")) %orig; }
-- (void)setShortsVideoTitleElementRenderer:(id)renderer { if (!ytlBool(@"hideShortsDescription")) %orig; }
-- (void)setSoundMetadataElementRenderer:(id)renderer { if (!ytlBool(@"hideShortsAudioTrack")) %orig; }
-- (void)setActionElement:(id)renderer { if (!ytlBool(@"hideShortsPromoCards")) %orig; }
-- (void)setBadgeRenderer:(id)renderer { if (!ytlBool(@"hideShortsThanks")) %orig; }
-- (void)setMultiFormatLinkElementRenderer:(id)renderer { if (!ytlBool(@"hideShortsSource")) %orig; }
-%end
-
-static BOOL isOverlayShown = YES;
-
-%hook YTPlayerView
-- (void)didPinch:(UIPinchGestureRecognizer *)gesture {
-    %orig;
-
-    if (ytlBool(@"pinchToFullscreenShorts") && [self.playerViewDelegate.parentViewController isKindOfClass:NSClassFromString(@"YTShortsPlayerViewController")]) {
-        YTShortsPlayerViewController *shortsPlayerVC = (YTShortsPlayerViewController *)self.playerViewDelegate.parentViewController;
-        YTReelContentView *contentView = (YTReelContentView *)shortsPlayerVC.view;
-        UIWindow *mainWindow = [[[UIApplication sharedApplication] delegate] window];
-        YTAppViewController *appVC = (YTAppViewController *)mainWindow.rootViewController;
-
-        if (gesture.scale > 1) {
-            if (!ytlBool(@"shortsOnlyMode")) [appVC hidePivotBar];
-
-            [UIView animateWithDuration:0.3 animations:^{
-                contentView.playbackOverlay.alpha = 0;
-                isOverlayShown = contentView.playbackOverlay.alpha;
-            }];
-        } else {
-            if (!ytlBool(@"shortsOnlyMode")) [appVC showPivotBar];
-
-            [UIView animateWithDuration:0.3 animations:^{
-                contentView.playbackOverlay.alpha = 1;
-                isOverlayShown = contentView.playbackOverlay.alpha;
-            }];
-        }
-    }
+static BOOL YTLIsShortsCommand(id command) {
+    if (([command respondsToSelector:@selector(hasReelWatchEndpoint)] &&
+        ((BOOL (*)(id, SEL))objc_msgSend)(command, @selector(hasReelWatchEndpoint))) ||
+        YTLMediaObjectProperty(command, @selector(yt_reelWatchEndpoint)) ||
+        YTLMediaObjectProperty(command, @selector(yt_shortsCreationEndpoint))) return YES;
+    id browse = YTLMediaObjectProperty(command, @selector(browseEndpoint));
+    if ([YTLMediaObjectProperty(browse, @selector(browseId)) isEqual:@"FEshorts"]) return YES;
+    id endpoint = YTLMediaObjectProperty(command, @selector(URLEndpoint));
+    id url = YTLMediaObjectProperty(endpoint, @selector(URL));
+    if (![url isKindOfClass:NSString.class]) url = YTLMediaObjectProperty(endpoint, @selector(url));
+    return [url isKindOfClass:NSString.class] && YTLIsShortsURL([NSURL URLWithString:url]);
 }
-%end
-
-%hook YTReelContentView
-- (void)setPlaybackView:(id)arg1 {
-    %orig;
-
-    self.playbackOverlay.alpha = isOverlayShown;
-
-    if (ytlBool(@"shortsOnlyMode")) {
-        UILongPressGestureRecognizer *longPressGesture = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(turnShortsOnlyModeOff:)];
-        longPressGesture.numberOfTouchesRequired = 2;
-        longPressGesture.minimumPressDuration = 0.5;
-
-        [self addGestureRecognizer:longPressGesture];
-    }
-}
-
-%new
-- (void)turnShortsOnlyModeOff:(UILongPressGestureRecognizer *)gesture {
-    if (gesture.state == UIGestureRecognizerStateBegan) {
-        ytlSetBool(NO, @"shortsOnlyMode");
-
-        [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"ShortsModeTurnedOff") firstResponder:[%c(YTUIUtils) topViewControllerForPresenting]] send];
-
-        UIWindow *mainWindow = [[[UIApplication sharedApplication] delegate] window];
-        YTAppViewController *appVC = (YTAppViewController *)mainWindow.rootViewController;
-        [appVC performSelector:@selector(showPivotBar) withObject:nil afterDelay:1.0];
-    }
-}
-%end
 
 static void downloadImageFromURL(UIResponder *responder, NSURL *URL, BOOL download) {
     NSString *URLString = URL.absoluteString;
@@ -2119,46 +2000,83 @@ static void genImageFromLayer(CALayer *layer, UIColor *backgroundColor, void (^c
 }
 %end
 
-// Remove Tabs
+static char visiblePivotIdentifiersKey;
+
+static NSString *YTLPivotIdentifier(YTIPivotBarSupportedRenderers *item) {
+    return item.pivotBarItemRenderer.pivotIdentifier ?: item.pivotBarIconOnlyItemRenderer.pivotIdentifier;
+}
+
 %hook YTPivotBarView
 - (void)setRenderer:(YTIPivotBarRenderer *)renderer {
-    NSMutableArray <YTIPivotBarSupportedRenderers *> *items = [renderer itemsArray];
-    if (!items) return %orig;
+    if (![renderer respondsToSelector:@selector(itemsArray)] || ![renderer respondsToSelector:@selector(copyWithZone:)] ||
+        !renderer.itemsArray.count) {
+        objc_setAssociatedObject(self, &visiblePivotIdentifiersKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        %orig;
+        return;
+    }
 
-    NSDictionary *identifiersToRemove = @{
-        @"FEshorts": @[@(ytlBool(@"removeShorts")), @(ytlBool(@"reExplore"))],
-        @"FEsubscriptions": @[@(ytlBool(@"removeSubscriptions"))],
-        @"FEuploads": @[@(ytlBool(@"removeUploads"))],
-        @"FElibrary": @[@(ytlBool(@"removeLibrary"))]
-    };
+    // Keep the source intact so a later refresh can restore a hidden tab.
+    YTIPivotBarRenderer *filtered = [(id)renderer copy];
+    NSMutableArray<YTIPivotBarSupportedRenderers *> *items = filtered.itemsArray;
+    NSMutableSet *hidden = [NSMutableSet setWithObject:@"FEshorts"];
+    if (ytlBool(@"removeSubscriptions")) [hidden addObject:@"FEsubscriptions"];
+    if (ytlBool(@"removeUploads")) [hidden addObject:@"FEuploads"];
+    if (ytlBool(@"removeLibrary")) [hidden addObject:@"FElibrary"];
+    NSIndexSet *removed = [items indexesOfObjectsPassingTest:^BOOL(YTIPivotBarSupportedRenderers *item, NSUInteger index, BOOL *stop) {
+        NSString *identifier = YTLPivotIdentifier(item);
+        return identifier && [hidden containsObject:identifier];
+    }];
+    [items removeObjectsAtIndexes:removed];
 
-    for (NSString *identifier in identifiersToRemove) {
-        NSArray *removeValues = identifiersToRemove[identifier];
-        BOOL shouldRemoveItem = [removeValues containsObject:@(YES)];
-
-        NSUInteger index = [items indexOfObjectPassingTest:^BOOL(YTIPivotBarSupportedRenderers *renderer, NSUInteger idx, BOOL *stop) {
-            if ([identifier isEqualToString:@"FEuploads"]) {
-                return shouldRemoveItem && [[[renderer pivotBarIconOnlyItemRenderer] pivotIdentifier] isEqualToString:identifier];
-            } else {
-                return shouldRemoveItem && [[[renderer pivotBarItemRenderer] pivotIdentifier] isEqualToString:identifier];
-            }
-        }];
-
-        if (index != NSNotFound) {
-            [items removeObjectAtIndex:index];
+    NSMutableArray<NSString *> *visible = [NSMutableArray array];
+    for (YTIPivotBarSupportedRenderers *item in items) {
+        NSString *identifier = YTLPivotIdentifier(item);
+        if (identifier) [visible addObject:identifier];
+    }
+    Class factory = %c(YTIPivotBarRenderer);
+    if ([factory respondsToSelector:@selector(pivotSupportedRenderersWithBrowseId:title:iconType:)]) {
+        BOOL explore = [[YTLUserDefaults standardUserDefaults] objectForKey:@"addExplore"] ? ytlBool(@"addExplore") : ytlBool(@"reExplore");
+        NSDictionary *titles = YTLTabTitleKeys();
+        NSArray *additions = @[
+            @[@"FEexplore", @(explore), @292],
+            @[@"FEhistory", @(ytlBool(@"showHistoryTab")), @117],
+            @[@"FEpost_home", @(ytlBool(@"showPostsTab")), @420],
+            @[@"VLWL", @(ytlBool(@"showWatchLaterTab")), @131],
+        ];
+        for (NSArray *spec in additions) {
+            NSString *identifier = spec[0];
+            if (![spec[1] boolValue] || [visible containsObject:identifier]) continue;
+            YTIPivotBarSupportedRenderers *item = [factory pivotSupportedRenderersWithBrowseId:identifier
+                title:LOC(titles[identifier]) iconType:[spec[2] intValue]];
+            if (!item) continue;
+            NSUInteger position = [identifier isEqualToString:@"FEexplore"] ? MIN((NSUInteger)1, items.count) : items.count;
+            [items insertObject:item atIndex:position];
+            [visible addObject:identifier];
         }
     }
-    
-    NSUInteger exploreIndex = [items indexOfObjectPassingTest:^BOOL(YTIPivotBarSupportedRenderers *renderers, NSUInteger idx, BOOL *stop) {
-        return [[[renderers pivotBarItemRenderer] pivotIdentifier] isEqualToString:[%c(YTIBrowseRequest) browseIDForExploreTab]];
-    }];
 
-    if (exploreIndex == NSNotFound && (ytlBool(@"reExplore") || ytlBool(@"addExplore"))) {
-        YTIPivotBarSupportedRenderers *exploreTab = [%c(YTIPivotBarRenderer) pivotSupportedRenderersWithBrowseId:[%c(YTIBrowseRequest) browseIDForExploreTab] title:LOC(@"Explore") iconType:292];
-        if (exploreTab) [items insertObject:exploreTab atIndex:MIN((NSUInteger)1, items.count)];
+    NSArray<NSString *> *order = YTLConfiguredTabOrder();
+    if (order.count) {
+        NSMutableArray *arranged = [NSMutableArray arrayWithCapacity:items.count];
+        for (NSString *identifier in order) {
+            for (YTIPivotBarSupportedRenderers *item in items) {
+                if ([YTLPivotIdentifier(item) isEqualToString:identifier]) [arranged addObject:item];
+            }
+        }
+        for (YTIPivotBarSupportedRenderers *item in items) {
+            NSString *identifier = YTLPivotIdentifier(item);
+            if (!identifier || ![order containsObject:identifier]) [arranged addObject:item];
+        }
+        [items setArray:arranged];
     }
 
-    %orig;
+    [visible removeAllObjects];
+    for (YTIPivotBarSupportedRenderers *item in items) {
+        NSString *identifier = YTLPivotIdentifier(item);
+        if (identifier && ![identifier isEqualToString:@"FEuploads"]) [visible addObject:identifier];
+    }
+    objc_setAssociatedObject(self, &visiblePivotIdentifiersKey, visible.copy, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    %orig(filtered);
 }
 %end
 
@@ -2178,56 +2096,54 @@ static void genImageFromLayer(CALayer *layer, UIColor *backgroundColor, void (^c
         [self.navigationButton setSizeWithPaddingAndInsets:NO];
     }
 
-    UILongPressGestureRecognizer *longPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(manageTab:)];
-    longPress.minimumPressDuration = 0.3;
-    if ([self.renderer.pivotIdentifier isEqualToString:@"FEwhat_to_watch"]) [self addGestureRecognizer:longPress];
-}
-
-%new
-- (void)manageTab:(UILongPressGestureRecognizer *)gesture {
-    if (gesture.state == UIGestureRecognizerStateBegan) {
-        ytlBool(@"removeLibrary") ? ytlSetBool(NO, @"removeLibrary") : ytlSetBool(YES, @"removeLibrary");
-        [[[%c(YTHeaderContentComboViewController) alloc] init] refreshPivotBar];
-        [[%c(YTToastResponderEvent) eventWithMessage:ytlBool(@"removeLibrary") ? LOC(@"LibraryRemoved") : LOC(@"LibraryAdded") firstResponder:self.delegate] send];
-    }
 }
 %end
 
-// Startup Tab
-BOOL isTabSelected = NO;
 %hook YTPivotBarViewController
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
+    static BOOL didApplyStartupTab;
+    if (didApplyStartupTab) return;
+    NSArray *available = objc_getAssociatedObject(self.pivotBarView, &visiblePivotIdentifiersKey);
+    if (!available.count) return;
+    didApplyStartupTab = YES;
+    NSString *selected = YTLStartupTab();
+    [self selectItemWithPivotIdentifier:[available containsObject:selected] ? selected : available.firstObject];
+}
 
-    if (!isTabSelected && !ytlBool(@"shortsOnlyMode")) {
-        NSArray *pivotIdentifiers = @[@"FEwhat_to_watch", @"FEexplore", @"FEshorts", @"FEsubscriptions", @"FElibrary"];
-        [self selectItemWithPivotIdentifier:pivotIdentifiers[ytlIndex(@"pivotIndex", pivotIdentifiers.count, 0)]];
-        isTabSelected = YES;
-    }
+- (void)selectItemWithPivotIdentifier:(NSString *)identifier {
+    if (![identifier isEqualToString:@"FEshorts"]) %orig;
+}
 
-    if (ytlBool(@"shortsOnlyMode")) {
-        [self selectItemWithPivotIdentifier:@"FEshorts"];
-        [self.parentViewController hidePivotBar];
-    }
+- (BOOL)shouldStopNavigationForNavigationEndpoint:(id)endpoint {
+    return YTLIsShortsCommand(endpoint) || %orig;
+}
+
+- (BOOL)isFrostedPivotBarPermitted {
+    return ytlBool(@"frostedPivot") || %orig;
 }
 %end
 
-%hook YTAppViewController
-- (void)showPivotBar {
-    if (!ytlBool(@"shortsOnlyMode")) {
-        %orig;
-
-        isOverlayShown = YES;
+%hook YTSceneDelegate
+- (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)contexts {
+    NSMutableSet *allowed = [contexts mutableCopy];
+    for (UIOpenURLContext *context in contexts) {
+        if (YTLIsShortsURL(context.URL)) [allowed removeObject:context];
     }
+    if (allowed.count) %orig(scene, allowed);
 }
 %end
 
 %hook YTReelWatchRootViewController
+- (void)startPlaybackIfShortsPlayerIsReady {}
+
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
-
-    if (ytlBool(@"shortsOnlyMode")) {
-        [self.navigationController.parentViewController hidePivotBar];
+    UINavigationController *navigation = self.navigationController;
+    if (navigation.topViewController == self && navigation.viewControllers.count > 1) {
+        [navigation popViewControllerAnimated:NO];
+    } else if (self.presentingViewController) {
+        [self dismissViewControllerAnimated:NO completion:nil];
     }
 }
 %end
@@ -2391,11 +2307,6 @@ static NSURL *newCoverURL(NSURL *originalURL) {
     if ([%c(HAMDataLoadRequest) instancesRespondToSelector:@selector(buildURLRequest)]) {
         %init(YTLDownloadSABRRequest);
     }
-    if (ytlBool(@"shortsOnlyMode") && (ytlBool(@"removeShorts") || ytlBool(@"reExplore"))) {
-        ytlSetBool(NO, @"removeShorts");
-        ytlSetBool(NO, @"reExplore");
-    }
-
     if (!ytlBool(@"advancedMode") && !ytlBool(@"advancedModeReminder")) {
         ytlSetBool(YES, @"advancedModeReminder");
 

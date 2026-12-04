@@ -1,4 +1,5 @@
 #import "YTLite.h"
+#import "Utils/YTLMediaFeatures.h"
 #import <objc/runtime.h>
 
 @interface YTSettingsSectionItemManager (YTLite)
@@ -29,6 +30,99 @@ static NSString *GetCacheSize() {
     formatter.countStyle = NSByteCountFormatterCountStyleFile;
 
     return [formatter stringFromByteCount:folderSize];
+}
+
+static void YTLRefreshPivotBar(void) {
+    Class controller = %c(YTHeaderContentComboViewController);
+    if ([controller instancesRespondToSelector:@selector(refreshPivotBar)]) {
+        [[controller new] refreshPivotBar];
+    }
+}
+
+@interface YTLTabOrderViewController : UITableViewController
+@property (nonatomic, strong) NSMutableArray<NSString *> *tabs;
+@end
+
+@implementation YTLTabOrderViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = LOC(@"TabOrder");
+    NSArray *order = YTLConfiguredTabOrder();
+    self.tabs = order.count ? [order mutableCopy] : [@[@"FEwhat_to_watch", @"FEexplore", @"FEsubscriptions",
+        @"FEuploads", @"FElibrary", @"FEhistory", @"FEpost_home", @"VLWL"] mutableCopy];
+    [self.tableView registerClass:UITableViewCell.class forCellReuseIdentifier:@"Tab"];
+    [self setEditing:YES animated:NO];
+    self.tableView.allowsSelectionDuringEditing = NO;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return self.tabs.count;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"Tab" forIndexPath:indexPath];
+    cell.textLabel.text = LOC(YTLTabTitleKeys()[self.tabs[indexPath.row]]);
+    cell.showsReorderControl = YES;
+    return cell;
+}
+
+- (UITableViewCellEditingStyle)tableView:(UITableView *)tableView editingStyleForRowAtIndexPath:(NSIndexPath *)indexPath {
+    return UITableViewCellEditingStyleNone;
+}
+
+- (BOOL)tableView:(UITableView *)tableView shouldIndentWhileEditingRowAtIndexPath:(NSIndexPath *)indexPath {
+    return NO;
+}
+
+- (BOOL)tableView:(UITableView *)tableView canMoveRowAtIndexPath:(NSIndexPath *)indexPath {
+    return YES;
+}
+
+- (void)tableView:(UITableView *)tableView moveRowAtIndexPath:(NSIndexPath *)source toIndexPath:(NSIndexPath *)destination {
+    NSString *identifier = self.tabs[source.row];
+    [self.tabs removeObjectAtIndex:source.row];
+    [self.tabs insertObject:identifier atIndex:destination.row];
+    [[YTLUserDefaults standardUserDefaults] setObject:self.tabs.copy forKey:@"tabOrder"];
+    YTLRefreshPivotBar();
+}
+@end
+
+static YTSettingsSectionItem *YTLSettingsMenu(YTSettingsSectionItemManager *manager, YTSettingsViewController *navigation,
+    NSString *titleKey, NSString *(^summary)(void), NSArray<YTSettingsSectionItem *> *(^items)(void), NSUInteger (^selected)(void)) {
+    __weak YTSettingsViewController *weakNavigation = navigation;
+    __weak YTSettingsSectionItemManager *weakManager = manager;
+    return [%c(YTSettingsSectionItem) itemWithTitle:LOC(titleKey) accessibilityIdentifier:@"YTLiteSectionItem"
+        detailTextBlock:summary selectBlock:^BOOL(YTSettingsCell *cell, NSUInteger index) {
+            if (!weakNavigation || !weakManager) return NO;
+            NSArray *rows = items();
+            if (!rows.count) return NO;
+            YTSettingsPickerViewController *picker = [[%c(YTSettingsPickerViewController) alloc] initWithNavTitle:LOC(titleKey)
+                pickerSectionTitle:nil rows:rows selectedItemIndex:selected ? selected() : NSNotFound
+                parentResponder:[weakManager parentResponder]];
+            [weakNavigation pushViewController:picker];
+            return YES;
+        }];
+}
+
+static YTSettingsSectionItem *YTLPickValue(YTSettingsSectionItemManager *manager, YTSettingsViewController *navigation,
+    NSString *titleKey, NSArray<NSString *> *labels, NSUInteger (^selected)(void), void (^save)(NSUInteger)) {
+    __weak YTSettingsViewController *weakNavigation = navigation;
+    return YTLSettingsMenu(manager, navigation, titleKey, ^NSString *{
+        NSUInteger index = selected();
+        return index < labels.count ? labels[index] : nil;
+    }, ^NSArray *{
+        NSMutableArray *rows = [NSMutableArray arrayWithCapacity:labels.count];
+        [labels enumerateObjectsUsingBlock:^(NSString *label, NSUInteger index, BOOL *stop) {
+            [rows addObject:[%c(YTSettingsSectionItem) checkmarkItemWithTitle:label titleDescription:nil
+                selectBlock:^BOOL(YTSettingsCell *cell, NSUInteger row) {
+                    save(index);
+                    [weakNavigation reloadData];
+                    return YES;
+                }]];
+        }];
+        return rows;
+    }, selected);
 }
 
 // Settings
@@ -102,37 +196,18 @@ static NSString *GetCacheSize() {
 %new
 - (YTSettingsSectionItem *)switchWithTitle:(NSString *)title key:(NSString *)key {
     Class YTSettingsSectionItemClass = %c(YTSettingsSectionItem);
-    Class YTAlertViewClass = %c(YTAlertView);
     NSString *titleDesc = [NSString stringWithFormat:@"%@Desc", title];
 
     YTSettingsSectionItem *item = [YTSettingsSectionItemClass switchItemWithTitle:LOC(title)
     titleDescription:LOC(titleDesc)
     accessibilityIdentifier:@"YTLiteSectionItem"
-    switchOn:ytlBool(key)
+    switchOn:[key isEqualToString:@"downloadButtonEnabled"] && ![[YTLUserDefaults standardUserDefaults] objectForKey:key] ?
+        !ytlBool(@"noPlayerDownloadButton") : ytlBool(key)
     switchBlock:^BOOL(YTSettingsCell *cell, BOOL enabled) {
-        if ([key isEqualToString:@"shortsOnlyMode"]) {
-            YTAlertView *alertView = [YTAlertViewClass confirmationDialogWithAction:^{
-                ytlSetBool(enabled, @"shortsOnlyMode");
-            }
-            actionTitle:LOC(@"Yes")
-            cancelAction:^{
-                [cell setSwitchOn:!enabled animated:YES];
-            }
-            cancelTitle:LOC(@"No")];
-            alertView.title = LOC(@"Warning");
-            alertView.subtitle = LOC(@"ShortsOnlyWarning");
-            [alertView show];
-        }
-
-        else {
-            ytlSetBool(enabled, key);
-
-            NSArray *keys = @[@"removeLabels", @"removeIndicators", @"reExplore", @"addExplore", @"removeShorts", @"removeSubscriptions", @"removeUploads", @"removeLibrary"];
-            if ([keys containsObject:key]) {
-                [[[%c(YTHeaderContentComboViewController) alloc] init] refreshPivotBar];
-            }
-        }
-
+        ytlSetBool(enabled, key);
+        NSArray *tabKeys = @[@"removeLabels", @"removeIndicators", @"addExplore", @"removeSubscriptions", @"removeUploads",
+            @"removeLibrary", @"showHistoryTab", @"showPostsTab", @"showWatchLaterTab", @"frostedPivot"];
+        if ([tabKeys containsObject:key]) YTLRefreshPivotBar();
         return YES;
     }
     settingItemId:0];
@@ -173,9 +248,6 @@ static NSString *GetCacheSize() {
         }
         selectBlock:^BOOL (YTSettingsCell *cell, NSUInteger arg1) {
             NSArray <YTSettingsSectionItem *> *rows = @[
-            [self switchWithTitle:@"RemoveAds" key:@"noAds"],
-            [self switchWithTitle:@"SponsorBlock" key:@"sponsorBlock"],
-            [self switchWithTitle:@"VideoSaveToPhotos" key:@"saveDownloadsToPhotos"],
             [self switchWithTitle:@"BackgroundPlayback" key:@"backgroundPlayback"]
         ];
 
@@ -185,6 +257,55 @@ static NSString *GetCacheSize() {
     }];
 
     [sectionItems addObject:general];
+
+    __weak YTSettingsSectionItemManager *manager = self;
+    __weak YTSettingsViewController *navigation = settingsViewController;
+    [sectionItems addObject:YTLSettingsMenu(self, settingsViewController, @"FeedSettings", nil, ^NSArray *{
+        return @[
+            [manager switchWithTitle:@"RemoveAds" key:@"noAds"],
+            [manager switchWithTitle:@"FeedHideCommunity" key:@"hideCommunityPosts"],
+            [manager switchWithTitle:@"FeedHideMixes" key:@"hideMixPlaylists"],
+            [manager switchWithTitle:@"FeedHideLive" key:@"hideLiveInFeed"],
+            [manager switchWithTitle:@"FeedHideShelves" key:@"hideHorizontalFeeds"],
+            [manager switchWithTitle:@"FeedHideTopics" key:@"hideMoreTopicsChip"],
+            [manager switchWithTitle:@"FeedHidePlayables" key:@"hidePlayables"],
+            [manager switchWithTitle:@"NoContinueWatching" key:@"noContinueWatching"],
+            [manager switchWithTitle:@"FixAlbums" key:@"fixAlbums"],
+        ];
+    }, nil)];
+
+    [sectionItems addObject:YTLSettingsMenu(self, settingsViewController, @"DownloadSettings", nil, ^NSArray *{
+        NSArray<NSNumber *> *heights = @[@0, @(-1), @2160, @1440, @1080, @720, @480, @360, @240, @144];
+        NSArray *heightLabels = @[LOC(@"VideoDownloadAsk"), LOC(@"VideoDownloadAutoResolution"),
+            @"2160p", @"1440p", @"1080p", @"720p", @"480p", @"360p", @"240p", @"144p"];
+        return @[
+            [manager switchWithTitle:@"VideoDownloadButtonEnabled" key:@"downloadButtonEnabled"],
+            YTLPickValue(manager, navigation, @"VideoDownloadResolution", heightLabels, ^NSUInteger{
+                NSUInteger index = [heights indexOfObject:@(ytlInt(@"downloadHeight"))];
+                return index == NSNotFound ? 0 : index;
+            }, ^(NSUInteger index) { ytlSetInt(heights[index].integerValue, @"downloadHeight"); }),
+            YTLPickValue(manager, navigation, @"VideoDownloadDestination",
+                @[LOC(@"VideoSaveToPhotos"), LOC(@"VideoSaveToFiles"), LOC(@"VideoDownloadAsk")], ^NSUInteger{
+                    NSInteger saved = ytlInt(@"downloadDestination");
+                    return saved >= 1 && saved <= 3 ? (NSUInteger)(saved - 1) : (ytlBool(@"saveDownloadsToPhotos") ? 0 : 1);
+                }, ^(NSUInteger index) { ytlSetInt((NSInteger)index + 1, @"downloadDestination"); }),
+            [manager switchWithTitle:@"PostManager" key:@"postManager"],
+            [manager switchWithTitle:@"SaveProfilePhoto" key:@"saveProfilePhoto"],
+            [manager switchWithTitle:@"CommentManager" key:@"commentManager"],
+        ];
+    }, nil)];
+
+    [sectionItems addObject:YTLSettingsMenu(self, settingsViewController, @"SponsorBlock", nil, ^NSArray *{
+        NSMutableArray *rows = [NSMutableArray arrayWithArray:@[
+            [manager switchWithTitle:@"SponsorBlockEnabled" key:@"sponsorBlock"],
+            [manager switchWithTitle:@"SponsorBlockNotifications" key:@"sponsorBlockNotifications"],
+        ]];
+        for (NSString *category in YTLSponsorCategories()) {
+            NSString *key = [@"sb_" stringByAppendingString:category];
+            [rows addObject:[manager switchWithTitle:key key:key]];
+        }
+        return rows;
+    }, nil)];
 
     YTSettingsSectionItem *navbar = [YTSettingsSectionItemClass itemWithTitle:LOC(@"Navbar")
     accessibilityIdentifier:@"YTLiteSectionItem"
@@ -283,70 +404,36 @@ static NSString *GetCacheSize() {
 
         [sectionItems addObject:player];
 
-        YTSettingsSectionItem *shorts = [YTSettingsSectionItemClass itemWithTitle:LOC(@"Shorts")
-        accessibilityIdentifier:@"YTLiteSectionItem"
-        detailTextBlock:^NSString *() {
-            return @"‣";
-        }
-        selectBlock:^BOOL (YTSettingsCell *cell, NSUInteger arg1) {
-            NSArray <YTSettingsSectionItem *> *rows = @[
-                [self switchWithTitle:@"ShortsOnlyMode" key:@"shortsOnlyMode"],
-                [self switchWithTitle:@"AutoSkipShorts" key:@"autoSkipShorts"],
-                [self switchWithTitle:@"HideShorts" key:@"hideShorts"],
-                [self switchWithTitle:@"ShortsProgress" key:@"shortsProgress"],
-                [self switchWithTitle:@"PinchToFullscreenShorts" key:@"pinchToFullscreenShorts"],
-                [self switchWithTitle:@"ShortsToRegular" key:@"shortsToRegular"],
-                [self switchWithTitle:@"ResumeShorts" key:@"resumeShorts"],
-                [self switchWithTitle:@"HideShortsLogo" key:@"hideShortsLogo"],
-                [self switchWithTitle:@"HideShortsSearch" key:@"hideShortsSearch"],
-                [self switchWithTitle:@"HideShortsCamera" key:@"hideShortsCamera"],
-                [self switchWithTitle:@"HideShortsMore" key:@"hideShortsMore"],
-                [self switchWithTitle:@"HideShortsSubscriptions" key:@"hideShortsSubscriptions"],
-                [self switchWithTitle:@"HideShortsLike" key:@"hideShortsLike"],
-                [self switchWithTitle:@"HideShortsDislike" key:@"hideShortsDislike"],
-                [self switchWithTitle:@"HideShortsComments" key:@"hideShortsComments"],
-                [self switchWithTitle:@"HideShortsRemix" key:@"hideShortsRemix"],
-                [self switchWithTitle:@"HideShortsShare" key:@"hideShortsShare"],
-                [self switchWithTitle:@"HideShortsAvatars" key:@"hideShortsAvatars"],
-                [self switchWithTitle:@"HideShortsThanks" key:@"hideShortsThanks"],
-                [self switchWithTitle:@"HideShortsSource" key:@"hideShortsSource"],
-                [self switchWithTitle:@"HideShortsChannelName" key:@"hideShortsChannelName"],
-                [self switchWithTitle:@"HideShortsDescription" key:@"hideShortsDescription"],
-                [self switchWithTitle:@"HideShortsAudioTrack" key:@"hideShortsAudioTrack"],
-                [self switchWithTitle:@"NoPromotionCards" key:@"hideShortsPromoCards"]
-            ];
-
-            YTSettingsPickerViewController *picker = [[%c(YTSettingsPickerViewController) alloc] initWithNavTitle:LOC(@"Shorts") pickerSectionTitle:nil rows:rows selectedItemIndex:NSNotFound parentResponder:[self parentResponder]];
-            [settingsViewController pushViewController:picker];
-            return YES;
-        }];
-
-        [sectionItems addObject:shorts];
     }
 
-    YTSettingsSectionItem *tabbar = [YTSettingsSectionItemClass itemWithTitle:LOC(@"Tabbar")
-    accessibilityIdentifier:@"YTLiteSectionItem"
-    detailTextBlock:^NSString *() {
-        return @"‣";
-    }
-    selectBlock:^BOOL (YTSettingsCell *cell, NSUInteger arg1) {
-        NSArray <YTSettingsSectionItem *> *rows = @[
-            [self switchWithTitle:@"RemoveLabels" key:@"removeLabels"],
-            [self switchWithTitle:@"RemoveIndicators" key:@"removeIndicators"],
-            [self switchWithTitle:@"ReExplore" key:@"reExplore"],
-            [self switchWithTitle:@"AddExplore" key:@"addExplore"],
-            [self switchWithTitle:@"HideShortsTab" key:@"removeShorts"],
-            [self switchWithTitle:@"HideSubscriptionsTab" key:@"removeSubscriptions"],
-            [self switchWithTitle:@"HideUploadButton" key:@"removeUploads"],
-            [self switchWithTitle:@"HideLibraryTab" key:@"removeLibrary"]
+    [sectionItems addObject:YTLSettingsMenu(self, settingsViewController, @"Tabbar", nil, ^NSArray *{
+        NSArray *ids = @[@"FEwhat_to_watch", @"FEexplore", @"FEsubscriptions", @"FElibrary", @"FEhistory", @"FEpost_home", @"VLWL"];
+        NSMutableArray *labels = [NSMutableArray arrayWithCapacity:ids.count];
+        NSDictionary *titles = YTLTabTitleKeys();
+        for (NSString *identifier in ids) [labels addObject:LOC(titles[identifier])];
+        return @[
+            YTLPickValue(manager, navigation, @"Startup", labels, ^NSUInteger{
+                return [ids indexOfObject:YTLStartupTab()];
+            }, ^(NSUInteger index) {
+                [[YTLUserDefaults standardUserDefaults] setObject:ids[index] forKey:@"startupTabIdentifier"];
+            }),
+            [%c(YTSettingsSectionItem) itemWithTitle:LOC(@"TabOrder") accessibilityIdentifier:@"YTLiteSectionItem"
+                detailTextBlock:nil selectBlock:^BOOL(YTSettingsCell *cell, NSUInteger index) {
+                    [navigation pushViewController:[[YTLTabOrderViewController alloc] initWithStyle:UITableViewStyleInsetGrouped]];
+                    return YES;
+                }],
+            [manager switchWithTitle:@"RemoveLabels" key:@"removeLabels"],
+            [manager switchWithTitle:@"RemoveIndicators" key:@"removeIndicators"],
+            [manager switchWithTitle:@"FrostedTabBar" key:@"frostedPivot"],
+            [manager switchWithTitle:@"AddExplore" key:@"addExplore"],
+            [manager switchWithTitle:@"ShowHistoryTab" key:@"showHistoryTab"],
+            [manager switchWithTitle:@"ShowPostsTab" key:@"showPostsTab"],
+            [manager switchWithTitle:@"ShowWatchLaterTab" key:@"showWatchLaterTab"],
+            [manager switchWithTitle:@"HideSubscriptionsTab" key:@"removeSubscriptions"],
+            [manager switchWithTitle:@"HideUploadButton" key:@"removeUploads"],
+            [manager switchWithTitle:@"HideLibraryTab" key:@"removeLibrary"],
         ];
-
-        YTSettingsPickerViewController *picker = [[%c(YTSettingsPickerViewController) alloc] initWithNavTitle:LOC(@"Tabbar") pickerSectionTitle:nil rows:rows selectedItemIndex:NSNotFound parentResponder:[self parentResponder]];
-        [settingsViewController pushViewController:picker];
-        return YES;
-    }];
-
-    [sectionItems addObject:tabbar];
+    }, nil)];
 
     if (ytlBool(@"advancedMode")) {
         YTSettingsSectionItem *other = [YTSettingsSectionItemClass itemWithTitle:LOC(@"Other")
@@ -357,10 +444,6 @@ static NSString *GetCacheSize() {
         selectBlock:^BOOL (YTSettingsCell *cell, NSUInteger arg1) {
             NSArray <YTSettingsSectionItem *> *rows = @[
                 [self switchWithTitle:@"CopyVideoInfo" key:@"copyVideoInfo"],
-                [self switchWithTitle:@"PostManager" key:@"postManager"],
-                [self switchWithTitle:@"SaveProfilePhoto" key:@"saveProfilePhoto"],
-                [self switchWithTitle:@"CommentManager" key:@"commentManager"],
-                [self switchWithTitle:@"FixAlbums" key:@"fixAlbums"],
                 [self switchWithTitle:@"NativeShare" key:@"nativeShare"],
                 [self switchWithTitle:@"RemovePlayNext" key:@"removePlayNext"],
                 [self switchWithTitle:@"RemoveDownloadMenu" key:@"removeDownloadMenu"],
@@ -370,7 +453,6 @@ static NSString *GetCacheSize() {
                 [self switchWithTitle:@"RemoveNotInterestedMenu" key:@"removeNotInterestedMenu"],
                 [self switchWithTitle:@"RemoveDontRecommendMenu" key:@"removeDontRecommendMenu"],
                 [self switchWithTitle:@"RemoveReportMenu" key:@"removeReportMenu"],
-                [self switchWithTitle:@"NoContinueWatching" key:@"noContinueWatching"],
                 [self switchWithTitle:@"NoSearchHistory" key:@"noSearchHistory"],
                 [self switchWithTitle:@"NoRelatedWatchNexts" key:@"noRelatedWatchNexts"],
                 [self switchWithTitle:@"StickSortComments" key:@"stickSortComments"],
@@ -499,46 +581,8 @@ static NSString *GetCacheSize() {
 
         [sectionItems addObject:cellQuality];
 
-        YTSettingsSectionItem *startup = [YTSettingsSectionItemClass itemWithTitle:LOC(@"Startup")
-        accessibilityIdentifier:@"YTLiteSectionItem"
-        detailTextBlock:^NSString *() {
-            NSArray *tabLabels = @[LOC(@"Home"), LOC(@"Explore"), LOC(@"ShortsTab"), LOC(@"Subscriptions"), LOC(@"Library")];
-            return tabLabels[ytlIndex(@"pivotIndex", tabLabels.count, 0)];
-        }
-        selectBlock:^BOOL (YTSettingsCell *cell, NSUInteger arg1) {
-            NSMutableArray <YTSettingsSectionItem *> *rows = [NSMutableArray array];
-            NSArray *tabLabels = @[LOC(@"Home"), LOC(@"Explore"), LOC(@"ShortsTab"), LOC(@"Subscriptions"), LOC(@"Library")];
-
-            for (NSUInteger i = 0; i < tabLabels.count; i++) {
-                NSString *title = tabLabels[i];
-                YTSettingsSectionItem *item = [YTSettingsSectionItemClass checkmarkItemWithTitle:title titleDescription:nil selectBlock:^BOOL (YTSettingsCell *cell, NSUInteger arg1) {
-                    if (([title isEqualToString:LOC(@"Explore")] && !ytlBool(@"reExplore") && !ytlBool(@"addExplore")) ||
-                        ([title isEqualToString:LOC(@"ShortsTab")] && ytlBool(@"removeShorts")) ||
-                        ([title isEqualToString:LOC(@"Subscriptions")] && ytlBool(@"removeSubscriptions")) ||
-                        ([title isEqualToString:LOC(@"Library")] && ytlBool(@"removeLibrary"))) {
-                            YTAlertView *alertView = [%c(YTAlertView) infoDialog];
-                            alertView.title = LOC(@"Warning");
-                            alertView.subtitle = LOC(@"TabIsHidden");
-                            [alertView show];
-                            return NO;
-                    } else {
-                        [settingsViewController reloadData];
-                        ytlSetInt((int)arg1, @"pivotIndex");
-                        return YES;
-                    }
-                }];
-
-                [rows addObject:item];
-            }
-
-            YTSettingsPickerViewController *picker = [[%c(YTSettingsPickerViewController) alloc] initWithNavTitle:LOC(@"Startup") pickerSectionTitle:nil rows:rows selectedItemIndex:ytlIndex(@"pivotIndex", rows.count, 0) parentResponder:[self parentResponder]];
-            [settingsViewController pushViewController:picker];
-            return YES;
-        }];
-
-        [sectionItems addObject:startup];
     }
-    
+
     [sectionItems addObject:space];
 
     YTSettingsSectionItem *thanks = [YTSettingsSectionItemClass itemWithTitle:LOC(@"Contributors")

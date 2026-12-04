@@ -177,6 +177,29 @@ static void testSABRDownloadHeights(void) {
     NSCAssert(!YTLSABRDownloadHeights(request).count, @"Expired playback sessions do not advertise heights");
 }
 
+static void testSponsorBlock(void) {
+    NSArray *fixture = @[
+        @{@"videoID": @"abcdefghijk", @"segments": @[
+            @{@"category": @"intro", @"actionType": @"skip", @"segment": @[@6, @12], @"videoDuration": @30},
+            @{@"category": @"sponsor", @"actionType": @"skip", @"segment": @[@2, @8], @"videoDuration": @30},
+            @{@"category": @"sponsor", @"actionType": @"skip", @"segment": @[@18, @22], @"videoDuration": @60},
+            @{@"category": @"sponsor", @"actionType": @"mute", @"segment": @[@22, @29]},
+            @{@"category": @"sponsor", @"actionType": @"skip", @"segment": @[@25, @24]},
+            @{@"category": @"filler", @"actionType": @"skip", @"segment": @[@12, @18]},
+        ]},
+        @{@"videoID": @"otherVideo1", @"segments": @[
+            @{@"category": @"sponsor", @"actionType": @"skip", @"segment": @[@0, @30]},
+        ]},
+    ];
+    NSData *payload = [NSJSONSerialization dataWithJSONObject:fixture options:0 error:NULL];
+    NSArray *segments = YTLSponsorSegments(payload, @"abcdefghijk", @[@"sponsor", @"intro"]);
+    NSCAssert(segments.count == 3, @"Only use valid selected skip categories for the current exact video");
+    NSCAssert(YTLSponsorSkipPosition(segments, 3, 30) > 12, @"Seek past overlapping segments");
+    NSCAssert(YTLSponsorSkipPosition(segments, 14, 30) == 14, @"Do not skip unselected categories");
+    NSCAssert(YTLSponsorSkipPosition(segments, 20, 30) == 20, @"Ignore a segment from a different revision");
+    NSCAssert(YTLSponsorSkipPosition(segments, 3, 0) == 3, @"Wait until the player's duration is available");
+}
+
 int main(void) {
     @autoreleasepool {
         SEL getter = @selector(playerResponse);
@@ -190,6 +213,7 @@ int main(void) {
         testNativeFormatsWithoutRawResponse();
         testSABRPlaybackBinding();
         testSABRDownloadHeights();
+        testSponsorBlock();
     }
     return 0;
 }

@@ -5,8 +5,11 @@ id YTLMediaObjectProperty(id object, SEL getter);
 NSString *YTLPlaybackVideoID(id response);
 NSArray *YTLPlaybackSourcesForVideo(NSArray *responses, NSString *videoID);
 NSString *YTLPlaybackTitleFromSources(NSArray *sources);
-void YTLSkipSponsorSegment(id player, NSString *videoID, NSTimeInterval time,
-                           NSTimeInterval duration, void (^seek)(NSTimeInterval));
+NSArray<NSString *> *YTLSponsorCategories(void);
+NSArray<NSDictionary *> *YTLSponsorSegments(NSData *data, NSString *videoID, NSArray<NSString *> *categories);
+NSTimeInterval YTLSponsorSkipPosition(NSArray<NSDictionary *> *segments, NSTimeInterval time, NSTimeInterval duration);
+void YTLSkipSponsorSegment(id player, NSString *videoID, NSTimeInterval time, NSTimeInterval duration,
+                           NSArray<NSString *> *categories, void (^seek)(NSTimeInterval));
 
 // Each plan pairs a temporary video track with a separate audio track, in that order.
 NSArray<NSArray<NSURL *> *> *YTLVideoDownloadPlans(NSArray *sources, NSArray *formatProviders);
