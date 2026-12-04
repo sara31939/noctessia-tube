@@ -14,6 +14,10 @@
 #define ytlSetBool(value, key) [[YTLUserDefaults standardUserDefaults] setBool:(value) forKey:(key)]
 #define ytlSetInt(value, key) [[YTLUserDefaults standardUserDefaults] setInteger:(value) forKey:(key)]
 
+void YTLPresentTabBarEditor(UIView *source);
+void YTLRefreshPivotBar(UIWindow *window);
+NSArray<NSString *> *YTLVisibleTabIdentifiers(UIWindow *window);
+
 static inline NSUInteger ytlIndex(NSString *key, NSUInteger count, NSUInteger defaultIndex) {
     NSInteger index = ytlInt(key);
     return index >= 0 && (NSUInteger)index < count ? (NSUInteger)index : defaultIndex;
@@ -75,6 +79,8 @@ static inline NSUInteger ytlIndex(NSString *key, NSUInteger count, NSUInteger de
 @end
 
 @interface YTPivotBarView : UIView
+- (void)setRenderer:(YTIPivotBarRenderer *)renderer;
+- (id)delegate;
 - (void)selectItemWithPivotIdentifier:(id)pivotIndentifier;
 @end
 
@@ -82,6 +88,8 @@ static inline NSUInteger ytlIndex(NSString *key, NSUInteger count, NSUInteger de
 @property (nonatomic, weak, readwrite) YTAppViewController *parentViewController;
 @property (nonatomic, copy, readwrite) NSString *selectedPivotIdentifier;
 - (YTPivotBarView *)pivotBarView;
+- (void)setRenderer:(YTIPivotBarRenderer *)renderer;
+- (void)applyPresentationStyle;
 - (void)selectItemWithPivotIdentifier:(id)pivotIndentifier;
 @end
 
@@ -89,7 +97,6 @@ static inline NSUInteger ytlIndex(NSString *key, NSUInteger count, NSUInteger de
 @property (nonatomic, strong, readwrite) YTIPivotBarItemRenderer *renderer;
 @property (nonatomic, weak, readwrite) YTPivotBarViewController *delegate;
 @property (nonatomic, strong, readwrite) YTQTMButton *navigationButton;
-- (void)manageTab:(UILongPressGestureRecognizer *)gesture;
 @end
 
 @interface YTScrollableNavigationController : UINavigationController

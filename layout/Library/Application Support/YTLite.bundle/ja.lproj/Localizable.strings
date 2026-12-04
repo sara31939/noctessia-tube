@@ -351,3 +351,6 @@
 "sb_music_offtopicDesc" = "ミュージックビデオのうち、音楽が流れない区間をスキップします。";
 "sb_filler" = "つなぎの区間をスキップ";
 "sb_fillerDesc" = "本題から外れたつなぎや冗談をスキップします。";
+"EditTabBar" = "下部のタブバーを編集";
+"TabBarEditInstructions" = "スイッチでタブを表示・非表示にできます。右端のハンドルをドラッグすると並べ替えられます。";
+"TabBarKeepOneTab" = "移動先のタブを少なくとも1つ表示してください。";

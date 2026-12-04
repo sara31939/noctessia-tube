@@ -351,3 +351,6 @@
 "sb_music_offtopicDesc" = "Non-music portions of music videos.";
 "sb_filler" = "Skip filler segments";
 "sb_fillerDesc" = "Filler tangents and jokes.";
+"EditTabBar" = "Edit tab bar";
+"TabBarEditInstructions" = "Use the switches to show or hide tabs. Drag the handles to change their order.";
+"TabBarKeepOneTab" = "Keep at least one navigation tab visible.";

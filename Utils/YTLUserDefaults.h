@@ -3,7 +3,10 @@
 NS_ASSUME_NONNULL_BEGIN
 
 NSDictionary<NSString *, NSString *> *YTLTabTitleKeys(void);
+NSArray<NSString *> *YTLDefaultTabOrder(void);
 NSArray<NSString *> *YTLConfiguredTabOrder(void);
+NSNumber * _Nullable YTLTabVisibility(NSString *identifier);
+void YTLSetTabVisibility(NSString *identifier, BOOL visible);
 NSString *YTLStartupTab(void);
 
 @interface YTLUserDefaults : NSUserDefaults

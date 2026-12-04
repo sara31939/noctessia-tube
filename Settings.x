@@ -32,39 +32,119 @@ static NSString *GetCacheSize() {
     return [formatter stringFromByteCount:folderSize];
 }
 
-static void YTLRefreshPivotBar(void) {
-    Class controller = %c(YTHeaderContentComboViewController);
-    if ([controller instancesRespondToSelector:@selector(refreshPivotBar)]) {
-        [[controller new] refreshPivotBar];
-    }
+@interface YTLTabEditorCell : UITableViewCell
+@property (nonatomic, strong) UILabel *tabLabel;
+@property (nonatomic, strong) UISwitch *visibilitySwitch;
+@end
+
+@implementation YTLTabEditorCell
+
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)identifier {
+    self = [super initWithStyle:style reuseIdentifier:identifier];
+    if (!self) return nil;
+
+    _tabLabel = [UILabel new];
+    _tabLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    _tabLabel.adjustsFontForContentSizeCategory = YES;
+    _tabLabel.numberOfLines = 0;
+    _tabLabel.isAccessibilityElement = NO;
+    _visibilitySwitch = [UISwitch new];
+    [_visibilitySwitch setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[_tabLabel, _visibilitySwitch]];
+    row.alignment = UIStackViewAlignmentCenter;
+    row.spacing = 12;
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.contentView addSubview:row];
+    UILayoutGuide *margins = self.contentView.layoutMarginsGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [row.leadingAnchor constraintEqualToAnchor:margins.leadingAnchor],
+        [row.trailingAnchor constraintEqualToAnchor:margins.trailingAnchor],
+        [row.topAnchor constraintEqualToAnchor:margins.topAnchor],
+        [row.bottomAnchor constraintEqualToAnchor:margins.bottomAnchor],
+    ]];
+    self.selectionStyle = UITableViewCellSelectionStyleNone;
+    return self;
 }
+@end
 
 @interface YTLTabOrderViewController : UITableViewController
 @property (nonatomic, strong) NSMutableArray<NSString *> *tabs;
+@property (nonatomic, weak) UIWindow *tabWindow;
+- (void)closeEditor;
 @end
 
 @implementation YTLTabOrderViewController
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = LOC(@"TabOrder");
+    self.title = LOC(@"EditTabBar");
     NSArray *order = YTLConfiguredTabOrder();
-    self.tabs = order.count ? [order mutableCopy] : [@[@"FEwhat_to_watch", @"FEexplore", @"FEsubscriptions",
-        @"FEuploads", @"FElibrary", @"FEhistory", @"FEpost_home", @"VLWL"] mutableCopy];
-    [self.tableView registerClass:UITableViewCell.class forCellReuseIdentifier:@"Tab"];
+    NSMutableOrderedSet *tabs = [NSMutableOrderedSet orderedSetWithArray:order];
+    if (!order.count) {
+        NSArray *supported = YTLDefaultTabOrder();
+        for (NSString *identifier in YTLVisibleTabIdentifiers(self.tabWindow)) {
+            if ([supported containsObject:identifier]) [tabs addObject:identifier];
+        }
+        [tabs addObjectsFromArray:supported];
+    }
+    self.tabs = [tabs.array mutableCopy];
+    [self.tableView registerClass:YTLTabEditorCell.class forCellReuseIdentifier:@"Tab"];
     [self setEditing:YES animated:NO];
     self.tableView.allowsSelectionDuringEditing = NO;
+}
+
+- (void)closeEditor {
+    [self.navigationController dismissViewControllerAnimated:YES completion:nil];
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     return self.tabs.count;
 }
 
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    return LOC(@"TabBarEditInstructions");
+}
+
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"Tab" forIndexPath:indexPath];
-    cell.textLabel.text = LOC(YTLTabTitleKeys()[self.tabs[indexPath.row]]);
+    YTLTabEditorCell *cell = [tableView dequeueReusableCellWithIdentifier:@"Tab" forIndexPath:indexPath];
+    NSString *identifier = self.tabs[indexPath.row];
+    NSArray *rendered = YTLVisibleTabIdentifiers(self.tabWindow);
+    NSNumber *saved = YTLTabVisibility(identifier);
+    cell.tabLabel.text = LOC(YTLTabTitleKeys()[identifier]);
+    cell.visibilitySwitch.accessibilityLabel = cell.tabLabel.text;
+    cell.visibilitySwitch.accessibilityIdentifier = identifier;
+    BOOL normallyVisible = [@[@"FEwhat_to_watch", @"FEsubscriptions", @"FElibrary"] containsObject:identifier];
+    cell.visibilitySwitch.on = rendered.count ? [rendered containsObject:identifier] : saved ? saved.boolValue : normallyVisible;
+    [cell.visibilitySwitch removeTarget:self action:@selector(setTabVisible:) forControlEvents:UIControlEventValueChanged];
+    [cell.visibilitySwitch addTarget:self action:@selector(setTabVisible:) forControlEvents:UIControlEventValueChanged];
     cell.showsReorderControl = YES;
     return cell;
+}
+
+- (void)setTabVisible:(UISwitch *)control {
+    NSString *identifier = control.accessibilityIdentifier;
+    if (!identifier.length) return;
+    NSArray *rendered = YTLVisibleTabIdentifiers(self.tabWindow);
+    if (!control.on && ![identifier isEqualToString:@"FEuploads"] && [rendered containsObject:identifier]) {
+        BOOL hasAnotherDestination = NO;
+        for (NSString *tab in rendered) {
+            if (![tab isEqualToString:identifier] && ![tab isEqualToString:@"FEuploads"]) {
+                hasAnotherDestination = YES;
+                break;
+            }
+        }
+        if (!hasAnotherDestination) {
+            [control setOn:YES animated:YES];
+            UIAlertController *alert = [UIAlertController alertControllerWithTitle:nil message:LOC(@"TabBarKeepOneTab")
+                preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction actionWithTitle:LOC(@"Done") style:UIAlertActionStyleDefault handler:nil]];
+            [self presentViewController:alert animated:YES completion:nil];
+            return;
+        }
+    }
+    YTLSetTabVisibility(identifier, control.on);
+    YTLRefreshPivotBar(self.tabWindow);
+    [self.tableView reloadData];
 }
 
 - (UITableViewCellEditingStyle)tableView:(UITableView *)tableView editingStyleForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -84,9 +164,28 @@ static void YTLRefreshPivotBar(void) {
     [self.tabs removeObjectAtIndex:source.row];
     [self.tabs insertObject:identifier atIndex:destination.row];
     [[YTLUserDefaults standardUserDefaults] setObject:self.tabs.copy forKey:@"tabOrder"];
-    YTLRefreshPivotBar();
+    YTLRefreshPivotBar(self.tabWindow);
 }
 @end
+
+void YTLPresentTabBarEditor(UIView *source) {
+    UIWindow *window = source.window;
+    UIViewController *presenter = window.rootViewController;
+    while (presenter.presentedViewController && !presenter.presentedViewController.isBeingDismissed) {
+        presenter = presenter.presentedViewController;
+    }
+    if (!presenter || presenter.isBeingPresented || presenter.isBeingDismissed || presenter.presentedViewController) return;
+    if ([presenter isKindOfClass:UINavigationController.class] &&
+        [((UINavigationController *)presenter).topViewController isKindOfClass:YTLTabOrderViewController.class]) return;
+
+    YTLTabOrderViewController *editor = [[YTLTabOrderViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    editor.tabWindow = window;
+    editor.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
+        target:editor action:@selector(closeEditor)];
+    UINavigationController *sheet = [[UINavigationController alloc] initWithRootViewController:editor];
+    sheet.modalPresentationStyle = UIModalPresentationPageSheet;
+    [presenter presentViewController:sheet animated:YES completion:nil];
+}
 
 static YTSettingsSectionItem *YTLSettingsMenu(YTSettingsSectionItemManager *manager, YTSettingsViewController *navigation,
     NSString *titleKey, NSString *(^summary)(void), NSArray<YTSettingsSectionItem *> *(^items)(void), NSUInteger (^selected)(void)) {
@@ -205,9 +304,7 @@ static YTSettingsSectionItem *YTLPickValue(YTSettingsSectionItemManager *manager
         !ytlBool(@"noPlayerDownloadButton") : ytlBool(key)
     switchBlock:^BOOL(YTSettingsCell *cell, BOOL enabled) {
         ytlSetBool(enabled, key);
-        NSArray *tabKeys = @[@"removeLabels", @"removeIndicators", @"addExplore", @"removeSubscriptions", @"removeUploads",
-            @"removeLibrary", @"showHistoryTab", @"showPostsTab", @"showWatchLaterTab", @"frostedPivot"];
-        if ([tabKeys containsObject:key]) YTLRefreshPivotBar();
+        if ([@[@"removeLabels", @"removeIndicators", @"frostedPivot"] containsObject:key]) YTLRefreshPivotBar(cell.window);
         return YES;
     }
     settingItemId:0];
@@ -417,21 +514,17 @@ static YTSettingsSectionItem *YTLPickValue(YTSettingsSectionItemManager *manager
             }, ^(NSUInteger index) {
                 [[YTLUserDefaults standardUserDefaults] setObject:ids[index] forKey:@"startupTabIdentifier"];
             }),
-            [%c(YTSettingsSectionItem) itemWithTitle:LOC(@"TabOrder") accessibilityIdentifier:@"YTLiteSectionItem"
+            [%c(YTSettingsSectionItem) itemWithTitle:LOC(@"EditTabBar") accessibilityIdentifier:@"YTLiteSectionItem"
                 detailTextBlock:nil selectBlock:^BOOL(YTSettingsCell *cell, NSUInteger index) {
-                    [navigation pushViewController:[[YTLTabOrderViewController alloc] initWithStyle:UITableViewStyleInsetGrouped]];
+                    if (!navigation) return NO;
+                    YTLTabOrderViewController *editor = [[YTLTabOrderViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+                    editor.tabWindow = cell.window;
+                    [navigation pushViewController:editor];
                     return YES;
                 }],
             [manager switchWithTitle:@"RemoveLabels" key:@"removeLabels"],
             [manager switchWithTitle:@"RemoveIndicators" key:@"removeIndicators"],
             [manager switchWithTitle:@"FrostedTabBar" key:@"frostedPivot"],
-            [manager switchWithTitle:@"AddExplore" key:@"addExplore"],
-            [manager switchWithTitle:@"ShowHistoryTab" key:@"showHistoryTab"],
-            [manager switchWithTitle:@"ShowPostsTab" key:@"showPostsTab"],
-            [manager switchWithTitle:@"ShowWatchLaterTab" key:@"showWatchLaterTab"],
-            [manager switchWithTitle:@"HideSubscriptionsTab" key:@"removeSubscriptions"],
-            [manager switchWithTitle:@"HideUploadButton" key:@"removeUploads"],
-            [manager switchWithTitle:@"HideLibraryTab" key:@"removeLibrary"],
         ];
     }, nil)];
 

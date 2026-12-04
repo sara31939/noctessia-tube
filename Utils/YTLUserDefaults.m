@@ -57,9 +57,13 @@ NSDictionary<NSString *, NSString *> *YTLTabTitleKeys(void) {
     };
 }
 
-NSArray<NSString *> *YTLConfiguredTabOrder(void) {
-    NSArray *defaults = @[@"FEwhat_to_watch", @"FEexplore", @"FEsubscriptions", @"FEuploads",
+NSArray<NSString *> *YTLDefaultTabOrder(void) {
+    return @[@"FEwhat_to_watch", @"FEexplore", @"FEsubscriptions", @"FEuploads",
         @"FElibrary", @"FEhistory", @"FEpost_home", @"VLWL"];
+}
+
+NSArray<NSString *> *YTLConfiguredTabOrder(void) {
+    NSArray *defaults = YTLDefaultTabOrder();
     NSArray *saved = [[YTLUserDefaults standardUserDefaults] arrayForKey:@"tabOrder"];
     if (!saved.count) return @[];
     NSMutableOrderedSet *order = [NSMutableOrderedSet orderedSet];
@@ -68,6 +72,36 @@ NSArray<NSString *> *YTLConfiguredTabOrder(void) {
     }
     [order addObjectsFromArray:defaults];
     return order.array;
+}
+
+static NSString *YTLTabVisibilityKey(NSString *identifier) {
+    return @{
+        @"FEwhat_to_watch": @"removeHome",
+        @"FEexplore": @"addExplore",
+        @"FEsubscriptions": @"removeSubscriptions",
+        @"FEuploads": @"removeUploads",
+        @"FElibrary": @"removeLibrary",
+        @"FEhistory": @"showHistoryTab",
+        @"FEpost_home": @"showPostsTab",
+        @"VLWL": @"showWatchLaterTab",
+    }[identifier];
+}
+
+NSNumber *YTLTabVisibility(NSString *identifier) {
+    NSString *key = YTLTabVisibilityKey(identifier);
+    if (!key) return nil;
+    YTLUserDefaults *defaults = [YTLUserDefaults standardUserDefaults];
+    if ([defaults objectForKey:key]) {
+        BOOL enabled = [defaults boolForKey:key];
+        return @([key hasPrefix:@"remove"] ? !enabled : enabled);
+    }
+    if ([key isEqualToString:@"addExplore"] && [defaults boolForKey:@"reExplore"]) return @YES;
+    return nil;
+}
+
+void YTLSetTabVisibility(NSString *identifier, BOOL visible) {
+    NSString *key = YTLTabVisibilityKey(identifier);
+    if (key) [[YTLUserDefaults standardUserDefaults] setBool:[key hasPrefix:@"remove"] ? !visible : visible forKey:key];
 }
 
 NSString *YTLStartupTab(void) {
