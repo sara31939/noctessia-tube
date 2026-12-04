@@ -10,10 +10,11 @@ void YTLSkipSponsorSegment(id player, NSString *videoID, NSTimeInterval time,
 // Each plan pairs a temporary video track with a separate audio track, in that order.
 NSArray<NSArray<NSURL *> *> *YTLVideoDownloadPlans(NSArray *sources, NSArray *formatProviders);
 
-// Completion runs on the main queue. A successful result owns one temporary folder.
+// Progress and completion run on the main queue. A successful result owns one temporary folder.
 // The returned block cancels an active transfer or export.
+typedef void (^YTLVideoDownloadProgress)(double fraction);
 dispatch_block_t YTLStartVideoDownload(NSArray<NSArray<NSURL *> *> *plans, NSString *videoID,
-                                       void (^completion)(NSURL *file));
+                                       YTLVideoDownloadProgress progress, void (^completion)(NSURL *file));
 void YTLRemoveVideoDownload(NSURL *file);
 
 @class AVAssetExportSession;
@@ -22,4 +23,4 @@ AVAssetExportSession *YTLCreateMP4Export(NSURL *video, NSURL *audio, NSURL *outp
 void YTLRememberSABRRequest(NSURLRequest *request, NSData *plainBody);
 NSURLRequest *YTLSABRRequestForVideo(NSArray<NSString *> *playbackNonces, NSArray<NSURL *> *streamURLs);
 dispatch_block_t YTLStartSABRDownload(NSURLRequest *request, NSString *videoID,
-                                      void (^completion)(NSURL *file, NSString *errorKey));
+                                      YTLVideoDownloadProgress progress, void (^completion)(NSURL *file, NSString *errorKey));

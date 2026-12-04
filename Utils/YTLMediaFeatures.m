@@ -337,6 +337,7 @@ static BOOL YTLAppendMediaChunk(NSURL *chunk, NSURL *destination, long long offs
 @property (nonatomic, strong) NSURL *downloadedAudioURL;
 @property (nonatomic, strong) NSMutableSet<NSURL *> *unavailableTracks;
 @property (nonatomic, copy) NSArray<NSArray<NSURL *> *> *plans;
+@property (nonatomic, copy) YTLVideoDownloadProgress progress;
 @property (nonatomic, copy) void (^completion)(NSURL *file);
 @property (nonatomic) NSUInteger nextPlan;
 @property (nonatomic) BOOL fetchingAudio;
@@ -435,6 +436,20 @@ static BOOL YTLAppendMediaChunk(NSURL *chunk, NSURL *destination, long long offs
     completionHandler(YTLDirectMediaURL(request.URL) ? request : nil);
 }
 
+- (void)reportTrackOffset:(double)offset length:(long long)length {
+    YTLVideoDownloadProgress progress = self.progress;
+    if (!progress || length <= 0) return;
+    // The audio and video tracks each account for half of the transfer.
+    double fraction = (MIN(offset / length, 1.0) + (self.fetchingAudio ? 0.0 : 1.0)) / 2.0;
+    dispatch_async(dispatch_get_main_queue(), ^{ progress(fraction); });
+}
+
+- (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)task didWriteData:(int64_t)bytesWritten
+    totalBytesWritten:(int64_t)totalBytesWritten totalBytesExpectedToWrite:(int64_t)totalBytesExpectedToWrite {
+    if (self.cancelled || task != self.task) return;
+    [self reportTrackOffset:(double)self.trackOffset + totalBytesWritten length:self.trackLength];
+}
+
 - (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)task didFinishDownloadingToURL:(NSURL *)location {
     NSHTTPURLResponse *response = (NSHTTPURLResponse *)task.response;
     if (self.cancelled || ![response isKindOfClass:NSHTTPURLResponse.class] || !YTLDirectMediaURL(response.URL)) return;
@@ -454,6 +469,7 @@ static BOOL YTLAppendMediaChunk(NSURL *chunk, NSURL *destination, long long offs
     self.trackOffset += size;
     self.trackLength = trackLength;
     self.movedDownload = YES;
+    [self reportTrackOffset:(double)self.trackOffset length:self.trackLength];
 }
 
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
@@ -505,9 +521,10 @@ static BOOL YTLAppendMediaChunk(NSURL *chunk, NSURL *destination, long long offs
 @end
 
 dispatch_block_t YTLStartVideoDownload(NSArray<NSArray<NSURL *> *> *plans, NSString *videoID,
-                                       void (^completion)(NSURL *file)) {
+                                       YTLVideoDownloadProgress progress, void (^completion)(NSURL *file)) {
     YTLVideoTransfer *transfer = [YTLVideoTransfer new];
     transfer.plans = plans;
+    transfer.progress = progress;
     transfer.completion = completion;
     transfer.queue = [NSOperationQueue new];
     transfer.queue.maxConcurrentOperationCount = 1;

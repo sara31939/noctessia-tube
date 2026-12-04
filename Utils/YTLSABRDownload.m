@@ -213,6 +213,7 @@ static NSData *YTLSABRFormat(NSData *body, NSUInteger field, NSArray<NSNumber *>
 @property (nonatomic) BOOL initialized;
 @property (nonatomic) BOOL verifiedVideo;
 - (BOOL)complete;
+- (double)downloadFraction;
 @end
 
 @implementation YTLSABRTrack
@@ -220,6 +221,13 @@ static NSData *YTLSABRFormat(NSData *body, NSUInteger field, NSArray<NSNumber *>
     if (!self.verifiedVideo || !self.initialized || !self.lastSequence || !self.position) return NO;
     return self.endSequence ? [self.lastSequence compare:self.endSequence] != NSOrderedAscending :
         self.endTime && self.position >= self.endTime;
+}
+
+- (double)downloadFraction {
+    if (self.complete) return 1.0;
+    if (self.endTime) return MIN((double)self.position / self.endTime, 1.0);
+    uint64_t endSequence = self.endSequence.unsignedLongLongValue;
+    return endSequence ? MIN((double)self.lastSequence.unsignedLongLongValue / endSequence, 1.0) : 0.0;
 }
 @end
 
@@ -323,6 +331,7 @@ static BOOL YTLSABRShouldRetry(NSHTTPURLResponse *response, NSError *error) {
 @property (nonatomic, strong) YTLSABRTrack *video;
 @property (nonatomic, strong) YTLSABRTrack *audio;
 @property (nonatomic, strong) dispatch_queue_t queue;
+@property (nonatomic, copy) YTLVideoDownloadProgress progress;
 @property (nonatomic, copy) void (^completion)(NSURL *, NSString *);
 @property (nonatomic) NSUInteger requestRetries;
 @property (nonatomic) NSUInteger stalledRounds;
@@ -554,6 +563,11 @@ static YTLSABRTrack *YTLSABROpenTrack(NSURL *directory, NSString *filename, NSSt
         [self finish:nil error:error];
         return;
     }
+    YTLVideoDownloadProgress progress = self.progress;
+    if (progress) {
+        double fraction = MIN(self.video.downloadFraction, self.audio.downloadFraction);
+        dispatch_async(dispatch_get_main_queue(), ^{ progress(fraction); });
+    }
     if (self.video.complete && self.audio.complete) {
         [self.video.writer closeAndReturnError:NULL];
         [self.audio.writer closeAndReturnError:NULL];
@@ -584,11 +598,13 @@ static YTLSABRTrack *YTLSABROpenTrack(NSURL *directory, NSString *filename, NSSt
 }
 @end
 
-dispatch_block_t YTLStartSABRDownload(NSURLRequest *request, NSString *videoID, void (^completion)(NSURL *, NSString *)) {
+dispatch_block_t YTLStartSABRDownload(NSURLRequest *request, NSString *videoID, YTLVideoDownloadProgress progress,
+                                      void (^completion)(NSURL *, NSString *)) {
     YTLSABRDownload *job = [YTLSABRDownload new];
     job.queue = dispatch_queue_create("com.dvntm.ytlite.sabr-download", DISPATCH_QUEUE_SERIAL);
     job.templateRequest = request;
     job.videoID = videoID;
+    job.progress = progress;
     job.completion = completion;
     dispatch_async(job.queue, ^{ [job start]; });
     __weak YTLSABRDownload *active = job;

@@ -18,7 +18,23 @@
 #import "../YouTubeHeader/YTUIUtils.h"
 #import "../YouTubeHeader/YTIMenuConditionalServiceItemRenderer.h"
 #import "../YouTubeHeader/YTToastResponderEvent.h"
+#import "../YouTubeHeader/YTHUDSnackbarMessage.h"
 #import "../YouTubeHeader/YTPageStyleController.h"
 #import "../YouTubeHeader/ASCollectionElement.h"
 #import "../YouTubeHeader/ASCollectionView.h"
 #import "../YouTubeHeader/ELMNodeController.h"
+
+@interface GOOHUDMessage (YTLDownloadToast)
+@property (nonatomic, copy) NSString *accessibilityLabel;
+@property (nonatomic, copy) NSString *category;
+@property (nonatomic) NSTimeInterval duration;
+@end
+
+@interface YTHUDSnackbarMessage (YTLDownloadToast)
+- (instancetype)initWithContentView:(UIView *)contentView messageViewClass:(Class)messageViewClass;
+@end
+
+@interface GOOHUDManager : NSObject
++ (void)showMessage:(GOOHUDMessage *)message;
++ (void)dismissAndCallCompletionBlocksWithCategory:(NSString *)category;
+@end

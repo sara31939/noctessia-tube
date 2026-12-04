@@ -441,12 +441,7 @@ static UIViewController *YTLDownloadPresenter(void) {
     return [%c(YTUIUtils) topViewControllerForPresenting];
 }
 
-static void YTLExportVideoToFiles(NSURL *file) {
-    UIViewController *presenter = YTLDownloadPresenter();
-    if (!presenter.viewIfLoaded.window || presenter.presentedViewController) {
-        YTLRemoveVideoDownload(file);
-        return;
-    }
+static void YTLExportVideoToFiles(NSURL *file, UIViewController *presenter) {
     UIDocumentPickerViewController *picker;
     if (@available(iOS 14.0, *)) {
         picker = [[UIDocumentPickerViewController alloc] initForExportingURLs:@[file] asCopy:YES];
@@ -464,48 +459,264 @@ static void YTLVideoToast(NSString *message, UIResponder *responder) {
     [[%c(YTToastResponderEvent) eventWithMessage:LOC(message) firstResponder:responder] send];
 }
 
-static void YTLWriteVideoToPhotos(NSURL *file) {
-    [PHPhotoLibrary.sharedPhotoLibrary performChanges:^{
-        [PHAssetChangeRequest creationRequestForAssetFromVideoAtFileURL:file];
-    } completionHandler:^(BOOL success, NSError *error) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (success) {
-                YTLRemoveVideoDownload(file);
-                YTLVideoToast(@"Saved", YTLDownloadPresenter());
-            } else {
-                YTLVideoToast(@"VideoPhotoSaveFailed", YTLDownloadPresenter());
-                YTLExportVideoToFiles(file);
-            }
-        });
-    }];
-}
-
-static void YTLSaveDownloadedVideo(NSURL *file, BOOL toPhotos) {
-    if (!toPhotos) {
-        YTLExportVideoToFiles(file);
+static void YTLSaveVideoToPhotos(NSURL *file, void (^completion)(NSString *errorKey)) {
+    NSString *usage = [NSBundle.mainBundle objectForInfoDictionaryKey:@"NSPhotoLibraryAddUsageDescription"];
+    if (![usage isKindOfClass:NSString.class] || !usage.length) {
+        completion(@"VideoPhotoPermission");
         return;
     }
-    id usage = [NSBundle.mainBundle objectForInfoDictionaryKey:@"NSPhotoLibraryAddUsageDescription"];
-    if (![usage isKindOfClass:NSString.class] || ![usage length]) {
-        YTLVideoToast(@"VideoPhotoPermission", YTLDownloadPresenter());
-        YTLExportVideoToFiles(file);
-        return;
-    }
+    dispatch_block_t write = ^{
+        [PHPhotoLibrary.sharedPhotoLibrary performChanges:^{
+            [PHAssetChangeRequest creationRequestForAssetFromVideoAtFileURL:file];
+        } completionHandler:^(BOOL success, NSError *error) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(success ? nil : @"VideoPhotoSaveFailed");
+            });
+        }];
+    };
     if (@available(iOS 14.0, *)) {
         [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelAddOnly handler:^(PHAuthorizationStatus status) {
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (status == PHAuthorizationStatusAuthorized || status == PHAuthorizationStatusLimited) {
-                    YTLWriteVideoToPhotos(file);
-                } else {
-                    YTLVideoToast(@"VideoPhotoPermission", YTLDownloadPresenter());
-                    YTLExportVideoToFiles(file);
-                }
+                if (status == PHAuthorizationStatusAuthorized || status == PHAuthorizationStatusLimited) write();
+                else completion(@"VideoPhotoPermission");
             });
         }];
     } else {
-        YTLWriteVideoToPhotos(file);
+        write();
     }
 }
+
+static NSString *const YTLDownloadToastCategory = @"com.dvntm.ytlite.video-download";
+
+%group YTLDownloadProgressToast
+%hook GOOHUDMessage
+- (NSTimeInterval)duration {
+    // The active transfer dismisses its toast when it finishes or is cancelled.
+    return [self.category isEqualToString:YTLDownloadToastCategory] ? 60 * 60 : %orig;
+}
+%end
+%end
+
+@interface YTLDownloadToastContent : UIStackView
+@property (nonatomic, strong, readonly) UIProgressView *progressBar;
+@property (nonatomic, copy) dispatch_block_t cancel;
+- (instancetype)initWithTitle:(NSString *)title cancel:(dispatch_block_t)cancel;
+@end
+
+@implementation YTLDownloadToastContent
+
+- (instancetype)initWithTitle:(NSString *)title cancel:(dispatch_block_t)cancel {
+    UILabel *label = [UILabel new];
+    label.text = title;
+    label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+    label.adjustsFontForContentSizeCategory = YES;
+    label.numberOfLines = 0;
+    label.textColor = UIColor.whiteColor;
+
+    UIProgressView *bar = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+    bar.trackTintColor = [UIColor.whiteColor colorWithAlphaComponent:0.3];
+    bar.progressTintColor = UIColor.whiteColor;
+    bar.accessibilityLabel = title;
+
+    UIButton *cancelButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    cancelButton.tintColor = UIColor.whiteColor;
+    [cancelButton setTitle:LOC(@"Cancel") forState:UIControlStateNormal];
+    [cancelButton setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [cancelButton setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [cancelButton.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+    UIStackView *controls = [[UIStackView alloc] initWithArrangedSubviews:@[bar, cancelButton]];
+    controls.alignment = UIStackViewAlignmentCenter;
+    controls.spacing = 12;
+
+    self = [super initWithArrangedSubviews:@[label, controls]];
+    if (self) {
+        _progressBar = bar;
+        _cancel = [cancel copy];
+        [cancelButton addTarget:self action:@selector(cancelTapped) forControlEvents:UIControlEventTouchUpInside];
+        self.axis = UILayoutConstraintAxisVertical;
+        self.layoutMargins = UIEdgeInsetsMake(12, 16, 0, 16);
+        self.layoutMarginsRelativeArrangement = YES;
+        UIView *background = [UIView new];
+        background.backgroundColor = [UIColor colorWithWhite:0.15 alpha:1];
+        background.layer.cornerRadius = 12;
+        background.userInteractionEnabled = NO;
+        background.translatesAutoresizingMaskIntoConstraints = NO;
+        [self insertSubview:background atIndex:0];
+        [NSLayoutConstraint activateConstraints:@[
+            [background.topAnchor constraintEqualToAnchor:self.topAnchor],
+            [background.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
+            [background.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+            [background.trailingAnchor constraintEqualToAnchor:self.trailingAnchor]
+        ]];
+        self.frame = (CGRect){ CGPointZero, self.intrinsicContentSize };
+    }
+    return self;
+}
+
+- (CGSize)sizeThatFits:(CGSize)size {
+    CGFloat width = size.width > 0 ? MIN(size.width, 320.0) : 320.0;
+    UIEdgeInsets margins = self.layoutMargins;
+    CGFloat textWidth = MAX(width - margins.left - margins.right, 1);
+    UILabel *label = (UILabel *)self.arrangedSubviews.firstObject;
+    CGFloat textHeight = [label sizeThatFits:CGSizeMake(textWidth, CGFLOAT_MAX)].height;
+    return CGSizeMake(width, margins.top + ceil(textHeight) + 44 + margins.bottom);
+}
+
+- (CGSize)intrinsicContentSize { return [self sizeThatFits:CGSizeMake(320, CGFLOAT_MAX)]; }
+
+- (void)cancelTapped { if (self.cancel) self.cancel(); }
+
+@end
+
+@interface YTLVideoDownload : NSObject
+@property (nonatomic, strong) UIProgressView *progressBar;
+@property (nonatomic, copy) dispatch_block_t cancelTransfer;
+@property (nonatomic, strong) NSURL *file;
+@property (nonatomic, copy) NSString *resultMessage;
+@property (nonatomic) UIBackgroundTaskIdentifier backgroundTask;
+@property (nonatomic) float fraction;
+@property (nonatomic) BOOL saveToPhotos;
+@property (nonatomic) BOOL finished;
+@property (nonatomic) BOOL savingPhotos;
+@property (nonatomic) BOOL presentationScheduled;
+- (void)applicationDidBecomeActive:(NSNotification *)notification;
+- (void)showProgress;
+- (void)updateProgress:(double)fraction;
+- (void)finishWithFile:(NSURL *)file error:(NSString *)error;
+@end
+
+static YTLVideoDownload *YTLCurrentDownload;
+
+@implementation YTLVideoDownload
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _backgroundTask = UIBackgroundTaskInvalid;
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applicationDidBecomeActive:)
+            name:UIApplicationDidBecomeActiveNotification object:nil];
+    }
+    return self;
+}
+
+- (void)endBackgroundTask {
+    if (self.backgroundTask == UIBackgroundTaskInvalid) return;
+    UIBackgroundTaskIdentifier task = self.backgroundTask;
+    self.backgroundTask = UIBackgroundTaskInvalid;
+    [UIApplication.sharedApplication endBackgroundTask:task];
+}
+
+- (void)applicationDidBecomeActive:(NSNotification *)notification {
+    if (self.finished) {
+        [self presentResultWhenReady];
+        return;
+    }
+    if (self.backgroundTask == UIBackgroundTaskInvalid) {
+        __weak YTLVideoDownload *active = self;
+        self.backgroundTask = [UIApplication.sharedApplication beginBackgroundTaskWithName:@"YTLite video download"
+            expirationHandler:^{ [active endBackgroundTask]; }];
+    }
+    [self showProgress];
+}
+
+- (void)showProgress {
+    if (self.finished || self.progressBar.window || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    Class manager = %c(GOOHUDManager);
+    Class messageClass = %c(YTHUDSnackbarMessage);
+    Class viewClass = %c(YTHUDSnackbarMessageView);
+    if (![manager respondsToSelector:@selector(showMessage:)] ||
+        ![manager respondsToSelector:@selector(dismissAndCallCompletionBlocksWithCategory:)] ||
+        ![messageClass instancesRespondToSelector:@selector(initWithContentView:messageViewClass:)] || !viewClass) return;
+
+    [manager dismissAndCallCompletionBlocksWithCategory:YTLDownloadToastCategory];
+    NSString *title = LOC(@"VideoDownloadInProgress");
+    __weak YTLVideoDownload *active = self;
+    YTLDownloadToastContent *content = [[YTLDownloadToastContent alloc] initWithTitle:title cancel:^{ [active cancel]; }];
+    content.progressBar.progress = self.fraction;
+    self.progressBar = content.progressBar;
+
+    YTHUDSnackbarMessage *message = [[messageClass alloc] initWithContentView:content messageViewClass:viewClass];
+    message.accessibilityLabel = title;
+    message.category = YTLDownloadToastCategory;
+    message.duration = 10;
+    [manager showMessage:message];
+}
+
+- (void)updateProgress:(double)fraction {
+    if (self.finished || !isfinite(fraction) || fraction <= self.fraction) return;
+    self.fraction = (float)fmin(fraction, 1.0);
+    [self.progressBar setProgress:self.fraction animated:YES];
+}
+
+- (void)cancel {
+    if (self.finished) return;
+    self.finished = YES;
+    if (self.cancelTransfer) self.cancelTransfer();
+    self.cancelTransfer = nil;
+    [self endBackgroundTask];
+    [%c(GOOHUDManager) dismissAndCallCompletionBlocksWithCategory:YTLDownloadToastCategory];
+    if (YTLCurrentDownload == self) YTLCurrentDownload = nil;
+}
+
+- (void)finishWithFile:(NSURL *)file error:(NSString *)error {
+    if (self.finished) {
+        YTLRemoveVideoDownload(file);
+        return;
+    }
+    self.finished = YES;
+    self.cancelTransfer = nil;
+    self.file = file;
+    self.resultMessage = file ? nil : (error ?: @"VideoDownloadUnavailable");
+    [self endBackgroundTask];
+    [%c(GOOHUDManager) dismissAndCallCompletionBlocksWithCategory:YTLDownloadToastCategory];
+    [self presentResultWhenReady];
+}
+
+- (void)presentResultWhenReady {
+    if (YTLCurrentDownload != self || !self.finished || self.savingPhotos ||
+        UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+
+    UIViewController *presenter = YTLDownloadPresenter();
+    if (!presenter.viewIfLoaded.window || presenter.presentedViewController || presenter.isBeingDismissed ||
+        presenter.isBeingPresented || [presenter isKindOfClass:UIAlertController.class]) {
+        if (!self.presentationScheduled) {
+            self.presentationScheduled = YES;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                self.presentationScheduled = NO;
+                [self presentResultWhenReady];
+            });
+        }
+        return;
+    }
+
+    if (self.file && self.saveToPhotos) {
+        self.saveToPhotos = NO;
+        self.savingPhotos = YES;
+        YTLSaveVideoToPhotos(self.file, ^(NSString *error) {
+            self.savingPhotos = NO;
+            self.resultMessage = error ?: @"Saved";
+            if (!error) {
+                YTLRemoveVideoDownload(self.file);
+                self.file = nil;
+            }
+            [self presentResultWhenReady];
+        });
+        return;
+    }
+
+    if (self.resultMessage) YTLVideoToast(self.resultMessage, presenter);
+    if (self.file) {
+        YTLExportVideoToFiles(self.file, presenter);
+        self.file = nil;
+    }
+    YTLCurrentDownload = nil;
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
+@end
 
 %group YTLDownloadSABRRequest
 %hook HAMDataLoadRequest
@@ -637,6 +848,10 @@ static YTPlayerViewController *YTLPlayerForControls(YTMainAppControlsOverlayView
 %new
 - (void)ytlDownloadCurrentVideo:(UIButton *)sender {
     if (!self.window) return;
+    if (YTLCurrentDownload) {
+        [YTLCurrentDownload showProgress];
+        return;
+    }
     YTPlayerViewController *player = YTLPlayerForControls(self);
     if ([player respondsToSelector:@selector(isPlayingAd)] && player.isPlayingAd) return;
     id identifier = YTLMediaObjectProperty(player, @selector(contentVideoID));
@@ -645,43 +860,29 @@ static YTPlayerViewController *YTLPlayerForControls(YTMainAppControlsOverlayView
         return;
     }
     NSString *videoID = [identifier copy];
-    UIViewController *presenter = YTLDownloadPresenter();
-    if (!presenter.viewIfLoaded.window || presenter.presentedViewController) return;
+    YTLVideoDownload *download = [YTLVideoDownload new];
+    YTLCurrentDownload = download;
+    download.saveToPhotos = ytlBool(@"saveDownloadsToPhotos");
+    [download applicationDidBecomeActive:nil];
 
-    BOOL toPhotos = ytlBool(@"saveDownloadsToPhotos");
-    UIAlertController *progress = [UIAlertController alertControllerWithTitle:LOC(@"VideoDownloadInProgress")
-                                                                      message:nil preferredStyle:UIAlertControllerStyleAlert];
-    __block dispatch_block_t cancelDownload;
-    __block BOOL cancelled = NO;
-    [progress addAction:[UIAlertAction actionWithTitle:LOC(@"Cancel") style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) {
-        cancelled = YES;
-        if (cancelDownload) cancelDownload();
-    }]];
-    [presenter presentViewController:progress animated:YES completion:^{
-        if (cancelled || !progress.presentingViewController) return;
-        void (^completed)(NSURL *, NSString *) = ^(NSURL *file, NSString *errorKey) {
-            cancelDownload = nil;
-            if (cancelled || !progress.presentingViewController) {
-                YTLRemoveVideoDownload(file);
-                return;
-            }
-            [progress dismissViewControllerAnimated:YES completion:^{
-                if (file) YTLSaveDownloadedVideo(file, toPhotos);
-                else YTLVideoToast(errorKey ?: @"VideoDownloadUnavailable", YTLDownloadPresenter());
-            }];
-        };
-        NSArray *plans = YTLWatchDownloadPlans(player, videoID);
-        if (plans.count) {
-            cancelDownload = YTLStartVideoDownload(plans, videoID, ^(NSURL *file) { completed(file, nil); });
-            return;
-        }
-        YTLWaitForSABRRequest(player, videoID, NSProcessInfo.processInfo.systemUptime + 8, ^BOOL{
-            return cancelled || !progress.presentingViewController;
-        }, ^(NSURLRequest *request) {
-            if (request) cancelDownload = YTLStartSABRDownload(request, videoID, completed);
-            else completed(nil, @"VideoSABRNoRequest");
-        });
-    }];
+    __weak YTLVideoDownload *active = download;
+    YTLVideoDownloadProgress progress = ^(double fraction) { [active updateProgress:fraction]; };
+    void (^completed)(NSURL *, NSString *) = ^(NSURL *file, NSString *error) {
+        YTLVideoDownload *job = active;
+        if (job) [job finishWithFile:file error:error];
+        else YTLRemoveVideoDownload(file);
+    };
+    NSArray *plans = YTLWatchDownloadPlans(player, videoID);
+    if (plans.count) {
+        download.cancelTransfer = YTLStartVideoDownload(plans, videoID, progress, ^(NSURL *file) { completed(file, nil); });
+        return;
+    }
+    YTLWaitForSABRRequest(player, videoID, NSProcessInfo.processInfo.systemUptime + 8, ^BOOL{
+        return !active || active.finished;
+    }, ^(NSURLRequest *request) {
+        if (request) active.cancelTransfer = YTLStartSABRDownload(request, videoID, progress, completed);
+        else completed(nil, @"VideoSABRNoRequest");
+    });
 }
 
 // Hide Autoplay Switch
@@ -705,7 +906,9 @@ static YTPlayerViewController *YTLPlayerForControls(YTMainAppControlsOverlayView
 
 // Remove HUD Messages
 %hook YTHUDMessageView
-- (id)initWithMessage:(id)arg1 dismissHandler:(id)arg2 { return ytlBool(@"noHUDMsgs") ? nil : %orig; }
+- (id)initWithMessage:(id)message dismissHandler:(id)handler {
+    return ytlBool(@"noHUDMsgs") ? nil : %orig;
+}
 %end
 
 %hook YTColdConfig
@@ -1960,6 +2163,10 @@ static NSURL *newCoverURL(NSURL *originalURL) {
     %init;
     if ([%c(YTMainAppVideoPlayerOverlayViewController) instancesRespondToSelector:@selector(setPlayerResponse:CPN:loading:)]) {
         %init(YTLDownloadPlaybackResponse);
+    }
+    if ([%c(GOOHUDMessage) instancesRespondToSelector:@selector(duration)] &&
+        [%c(GOOHUDMessage) instancesRespondToSelector:@selector(category)]) {
+        %init(YTLDownloadProgressToast);
     }
     if ([%c(HAMDataLoadRequest) instancesRespondToSelector:@selector(buildURLRequest)]) {
         %init(YTLDownloadSABRRequest);
