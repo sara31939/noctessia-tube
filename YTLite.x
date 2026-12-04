@@ -57,9 +57,9 @@ static NSArray *watchResponseSourcesForVideo(YTPlayerViewController *player, NSS
     return YTLPlaybackSourcesForVideo(availableResponses, videoID);
 }
 
-static NSArray *YTLWatchDownloadPlans(YTPlayerViewController *player, NSString *videoID) {
+static NSDictionary<NSNumber *, NSArray<NSArray<NSURL *> *> *> *YTLWatchDownloadPlansByHeight(YTPlayerViewController *player, NSString *videoID) {
     if (![videoID isEqual:YTLMediaObjectProperty(player, @selector(contentVideoID))] ||
-        ([player respondsToSelector:@selector(isPlayingAd)] && player.isPlayingAd)) return @[];
+        ([player respondsToSelector:@selector(isPlayingAd)] && player.isPlayingAd)) return @{};
 
     id controller = YTLMediaObjectProperty(player, @selector(activeVideo));
     id item = YTLWatchPlayerItem(player);
@@ -68,7 +68,7 @@ static NSArray *YTLWatchDownloadPlans(YTPlayerViewController *player, NSString *
         if (controller) [providers addObject:controller];
         if (item) [providers addObject:item];
     }
-    return YTLVideoDownloadPlans(watchResponseSourcesForVideo(player, videoID), providers);
+    return YTLVideoDownloadPlansByHeight(watchResponseSourcesForVideo(player, videoID), providers);
 }
 
 // YouTube-X (https://github.com/PoomSmart/YouTube-X/)
@@ -532,10 +532,6 @@ static void YTLDrawDownloadProgress(CGContextRef context, CGRect bounds, CGFloat
         CGColorSpaceRelease(colorSpace);
     });
 
-    const CGFloat lineWidth = MIN(1.35, filledWidth / 3.0);
-    CGRect outline = CGRectInset(fill, lineWidth / 2.0, lineWidth / 2.0);
-    CGFloat radius = MIN(CGRectGetWidth(outline), CGRectGetHeight(outline)) / 2.0;
-    CGPathRef edgePath = CGPathCreateWithRoundedRect(outline, radius, radius, NULL);
     CGFloat tipX = rightToLeft ? CGRectGetMinX(fill) : CGRectGetMaxX(fill);
     CGFloat trailingWidth = MIN(filledWidth, 22.0);
     CGFloat startX = tipX + (rightToLeft ? trailingWidth : -trailingWidth);
@@ -545,21 +541,11 @@ static void YTLDrawDownloadProgress(CGContextRef context, CGRect bounds, CGFloat
     CGContextSaveGState(context);
     CGContextAddPath(context, fillPath);
     CGContextClip(context);
-    CGContextSetAlpha(context, glowOpacity * 0.65);
+    CGContextSetAlpha(context, glowOpacity);
     CGContextDrawLinearGradient(context, glowGradient, start, finish, 0);
     CGContextRestoreGState(context);
     CGPathRelease(fillPath);
 
-    // Use the same taper for the brighter outline.
-    CGContextSaveGState(context);
-    CGContextAddPath(context, edgePath);
-    CGContextSetLineWidth(context, lineWidth);
-    CGContextReplacePathWithStrokedPath(context);
-    CGContextClip(context);
-    CGContextSetAlpha(context, glowOpacity);
-    CGContextDrawLinearGradient(context, glowGradient, start, finish, 0);
-    CGContextRestoreGState(context);
-    CGPathRelease(edgePath);
 }
 
 @interface YTLDownloadProgressView : UIView
@@ -721,6 +707,8 @@ static void YTLDrawDownloadProgress(CGContextRef context, CGRect bounds, CGFloat
 @interface YTLVideoDownload : NSObject
 @property (nonatomic, strong) YTLDownloadProgressView *progressBar;
 @property (nonatomic, copy) NSString *videoTitle;
+@property (nonatomic, copy) NSString *progressMessage;
+@property (nonatomic, copy) void (^pendingResolutionPicker)(UIViewController *presenter);
 @property (nonatomic, copy) dispatch_block_t cancelTransfer;
 @property (nonatomic, strong) NSURL *file;
 @property (nonatomic, copy) NSString *resultMessage;
@@ -732,6 +720,9 @@ static void YTLDrawDownloadProgress(CGContextRef context, CGRect bounds, CGFloat
 @property (nonatomic) BOOL presentationScheduled;
 - (void)applicationDidBecomeActive:(NSNotification *)notification;
 - (void)showProgress;
+- (void)hideProgress;
+- (void)presentResultWhenReady;
+- (void)cancel;
 - (void)updateProgress:(double)fraction;
 - (void)finishWithFile:(NSURL *)file error:(NSString *)error;
 @end
@@ -758,10 +749,11 @@ static YTLVideoDownload *YTLCurrentDownload;
 }
 
 - (void)applicationDidBecomeActive:(NSNotification *)notification {
-    if (self.finished) {
+    if (self.finished || self.pendingResolutionPicker) {
         [self presentResultWhenReady];
         return;
     }
+    if (!self.progressMessage) return;
     if (self.backgroundTask == UIBackgroundTaskInvalid) {
         __weak YTLVideoDownload *active = self;
         self.backgroundTask = [UIApplication.sharedApplication beginBackgroundTaskWithName:@"YTLite video download"
@@ -771,7 +763,8 @@ static YTLVideoDownload *YTLCurrentDownload;
 }
 
 - (void)showProgress {
-    if (self.finished || self.progressBar.window || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    if (self.finished || !self.progressMessage || self.progressBar.window ||
+        UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
     Class manager = %c(GOOHUDManager);
     Class messageClass = %c(YTHUDSnackbarMessage);
     Class viewClass = %c(YTHUDSnackbarMessageView);
@@ -779,8 +772,8 @@ static YTLVideoDownload *YTLCurrentDownload;
         ![manager respondsToSelector:@selector(dismissAndCallCompletionBlocksWithCategory:)] ||
         ![messageClass instancesRespondToSelector:@selector(initWithContentView:messageViewClass:)] || !viewClass) return;
 
-    [manager dismissAndCallCompletionBlocksWithCategory:YTLDownloadToastCategory];
-    NSString *status = LOC(@"VideoDownloadInProgress");
+    [self hideProgress];
+    NSString *status = LOC(self.progressMessage);
     NSString *title = self.videoTitle.length ? [NSString stringWithFormat:@"%@\n%@", status, self.videoTitle] : status;
     __weak YTLVideoDownload *active = self;
     YTLDownloadToastContent *content = [[YTLDownloadToastContent alloc] initWithTitle:title cancel:^{ [active cancel]; }];
@@ -794,6 +787,14 @@ static YTLVideoDownload *YTLCurrentDownload;
     [manager showMessage:message];
 }
 
+- (void)hideProgress {
+    Class manager = %c(GOOHUDManager);
+    if ([manager respondsToSelector:@selector(dismissAndCallCompletionBlocksWithCategory:)]) {
+        [manager dismissAndCallCompletionBlocksWithCategory:YTLDownloadToastCategory];
+    }
+    self.progressBar = nil;
+}
+
 - (void)updateProgress:(double)fraction {
     if (self.finished || !isfinite(fraction) || fraction <= self.fraction) return;
     self.fraction = (float)fmin(fraction, 1.0);
@@ -805,8 +806,9 @@ static YTLVideoDownload *YTLCurrentDownload;
     self.finished = YES;
     if (self.cancelTransfer) self.cancelTransfer();
     self.cancelTransfer = nil;
+    self.pendingResolutionPicker = nil;
     [self endBackgroundTask];
-    [%c(GOOHUDManager) dismissAndCallCompletionBlocksWithCategory:YTLDownloadToastCategory];
+    [self hideProgress];
     if (YTLCurrentDownload == self) YTLCurrentDownload = nil;
 }
 
@@ -820,12 +822,12 @@ static YTLVideoDownload *YTLCurrentDownload;
     self.file = file;
     self.resultMessage = file ? nil : (error ?: @"VideoDownloadUnavailable");
     [self endBackgroundTask];
-    [%c(GOOHUDManager) dismissAndCallCompletionBlocksWithCategory:YTLDownloadToastCategory];
+    [self hideProgress];
     [self presentResultWhenReady];
 }
 
 - (void)presentResultWhenReady {
-    if (YTLCurrentDownload != self || !self.finished || self.savingPhotos ||
+    if (YTLCurrentDownload != self || (!self.finished && !self.pendingResolutionPicker) || self.savingPhotos ||
         UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
 
     UIViewController *presenter = YTLDownloadPresenter();
@@ -838,6 +840,13 @@ static YTLVideoDownload *YTLCurrentDownload;
                 [self presentResultWhenReady];
             });
         }
+        return;
+    }
+
+    if (self.pendingResolutionPicker) {
+        void (^showPicker)(UIViewController *) = self.pendingResolutionPicker;
+        self.pendingResolutionPicker = nil;
+        showPicker(presenter);
         return;
     }
 
@@ -929,6 +938,70 @@ static void YTLWaitForSABRRequest(YTPlayerViewController *player, NSString *vide
     });
 }
 
+static void YTLStartSelectedVideoDownload(YTLVideoDownload *download, NSString *videoID, NSArray<NSArray<NSURL *> *> *plans,
+                                          NSURLRequest *request, NSInteger height) {
+    if (!download || YTLCurrentDownload != download || download.finished) return;
+    download.progressMessage = @"VideoDownloadInProgress";
+    [download applicationDidBecomeActive:nil];
+
+    __weak YTLVideoDownload *active = download;
+    YTLVideoDownloadProgress progress = ^(double fraction) { [active updateProgress:fraction]; };
+    void (^completed)(NSURL *, NSString *) = ^(NSURL *file, NSString *error) {
+        YTLVideoDownload *job = active;
+        if (job) [job finishWithFile:file error:error];
+        else YTLRemoveVideoDownload(file);
+    };
+    if (plans.count) {
+        download.cancelTransfer = YTLStartVideoDownload(plans, videoID, progress, ^(NSURL *file) { completed(file, nil); });
+    } else if (request) {
+        download.cancelTransfer = YTLStartSABRDownload(request, videoID, height, progress, completed);
+    } else {
+        completed(nil, @"VideoSABRNoRequest");
+    }
+}
+
+static void YTLChooseVideoDownloadHeight(YTLVideoDownload *download, NSString *videoID,
+                                         NSDictionary<NSNumber *, NSArray<NSArray<NSURL *> *> *> *directPlans,
+                                         NSURLRequest *request) {
+    if (!download || YTLCurrentDownload != download || download.finished) return;
+    NSArray<NSNumber *> *sabrHeights = YTLSABRDownloadHeights(request);
+    if (!directPlans[@0].count && !sabrHeights.count) {
+        [download finishWithFile:nil error:request ? @"VideoSABRNoFormats" : @"VideoSABRNoRequest"];
+        return;
+    }
+
+    NSMutableSet<NSNumber *> *heights = [NSMutableSet setWithArray:directPlans.allKeys];
+    [heights addObjectsFromArray:sabrHeights];
+    [heights removeObject:@0];
+    NSArray<NSNumber *> *sortedHeights = [heights.allObjects sortedArrayUsingComparator:^NSComparisonResult(NSNumber *left, NSNumber *right) {
+        return [right compare:left];
+    }];
+    download.progressMessage = nil;
+    [download hideProgress];
+
+    __weak YTLVideoDownload *active = download;
+    download.pendingResolutionPicker = ^(UIViewController *presenter) {
+        YTLVideoDownload *job = active;
+        if (!job || job.finished) return;
+        UIAlertController *picker = [UIAlertController alertControllerWithTitle:LOC(@"VideoDownloadResolution")
+            message:job.videoTitle preferredStyle:UIAlertControllerStyleAlert];
+        [picker addAction:[UIAlertAction actionWithTitle:LOC(@"VideoDownloadAutoResolution") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+            YTLStartSelectedVideoDownload(active, videoID, directPlans[@0], request, 0);
+        }]];
+        for (NSNumber *height in sortedHeights) {
+            NSString *label = [NSString stringWithFormat:@"%ldp", (long)height.integerValue];
+            [picker addAction:[UIAlertAction actionWithTitle:label style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+                YTLStartSelectedVideoDownload(active, videoID, directPlans[height], request, height.integerValue);
+            }]];
+        }
+        [picker addAction:[UIAlertAction actionWithTitle:LOC(@"Cancel") style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *action) {
+            [active cancel];
+        }]];
+        [presenter presentViewController:picker animated:YES completion:nil];
+    };
+    [download presentResultWhenReady];
+}
+
 @interface YTMainAppControlsOverlayView (YTLVideoDownloads)
 @property(nonatomic, strong) UIButton *ytlVideoDownloadButton;
 - (id)eventsDelegate;
@@ -1016,25 +1089,19 @@ static YTPlayerViewController *YTLPlayerForControls(YTMainAppControlsOverlayView
     download.videoTitle = YTLPlaybackTitleFromSources(watchResponseSourcesForVideo(player, videoID));
     YTLCurrentDownload = download;
     download.saveToPhotos = ytlBool(@"saveDownloadsToPhotos");
-    [download applicationDidBecomeActive:nil];
-
-    __weak YTLVideoDownload *active = download;
-    YTLVideoDownloadProgress progress = ^(double fraction) { [active updateProgress:fraction]; };
-    void (^completed)(NSURL *, NSString *) = ^(NSURL *file, NSString *error) {
-        YTLVideoDownload *job = active;
-        if (job) [job finishWithFile:file error:error];
-        else YTLRemoveVideoDownload(file);
-    };
-    NSArray *plans = YTLWatchDownloadPlans(player, videoID);
-    if (plans.count) {
-        download.cancelTransfer = YTLStartVideoDownload(plans, videoID, progress, ^(NSURL *file) { completed(file, nil); });
+    NSDictionary *directPlans = YTLWatchDownloadPlansByHeight(player, videoID);
+    NSURLRequest *request = YTLWatchSABRRequest(player, videoID);
+    if (directPlans[@0] || request) {
+        YTLChooseVideoDownloadHeight(download, videoID, directPlans, request);
         return;
     }
+    download.progressMessage = @"VideoDownloadPreparing";
+    [download applicationDidBecomeActive:nil];
+    __weak YTLVideoDownload *active = download;
     YTLWaitForSABRRequest(player, videoID, NSProcessInfo.processInfo.systemUptime + 8, ^BOOL{
         return !active || active.finished;
-    }, ^(NSURLRequest *request) {
-        if (request) active.cancelTransfer = YTLStartSABRDownload(request, videoID, progress, completed);
-        else completed(nil, @"VideoSABRNoRequest");
+    }, ^(NSURLRequest *readyRequest) {
+        YTLChooseVideoDownloadHeight(active, videoID, directPlans, readyRequest);
     });
 }
 

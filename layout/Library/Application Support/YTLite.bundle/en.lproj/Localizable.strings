@@ -5,6 +5,9 @@
 "SponsorBlockDesc" = "Skips submitted sponsor segments. Sends the first four digits of the hashed video ID to SponsorBlock.";
 "SaveVideoFile" = "Download video";
 "VideoDownloadInProgress" = "Downloading video…";
+"VideoDownloadPreparing" = "Checking available resolutions…";
+"VideoDownloadResolution" = "Download resolution";
+"VideoDownloadAutoResolution" = "Automatic";
 "VideoDownloadUnavailable" = "Could not transfer the video or save it as an MP4 file.";
 "VideoDownloadNoPlaybackData" = "Could not find this video's playback data. Reopen the video and try again.";
 "VideoSABRNoRequest" = "Could not find the SABR request for the video currently playing.";

@@ -174,19 +174,58 @@ NSURLRequest *YTLSABRRequestForVideo(NSArray<NSString *> *playbackNonces, NSArra
     return nil;
 }
 
+static NSArray<NSData *> *YTLSABRConfiguredFormats(NSData *body) {
+    NSData *config = YTLProtoMessage(body, 5);
+    return YTLProtoMessages(YTLProtoMessage(config, 1), 6);
+}
+
 static NSData *YTLSABRFormat(NSData *body, NSUInteger field, NSArray<NSNumber *> *compatible) {
     NSArray *preferred = YTLProtoMessages(body, field);
     for (NSData *format in preferred) {
         if ([compatible containsObject:YTLProtoNumber(format, 1) ?: @0]) return format;
     }
-    NSData *config = YTLProtoMessage(body, 5);
-    NSArray *formats = YTLProtoMessages(YTLProtoMessage(config, 1), 6);
+    NSArray *formats = YTLSABRConfiguredFormats(body);
     for (NSNumber *itag in compatible) {
         for (NSData *format in formats) {
             if ([itag isEqual:YTLProtoNumber(format, 1)]) return format;
         }
     }
     return nil;
+}
+
+// MP4 video formats in automatic-selection order, paired with their quality labels.
+static const struct { NSInteger itag; NSInteger height; } YTLSABRVideoFormats[] = {
+    {137, 1080}, {136, 720}, {135, 480}, {134, 360}, {133, 240}, {160, 144},
+    {299, 1080}, {298, 720}, {266, 2160}, {264, 1440},
+    {399, 1080}, {398, 720}, {397, 480}, {396, 360}, {395, 240}, {394, 144},
+};
+
+static NSArray<NSNumber *> *YTLSABRVideoItags(NSInteger height) {
+    NSMutableArray<NSNumber *> *itags = [NSMutableArray array];
+    for (NSUInteger i = 0; i < sizeof(YTLSABRVideoFormats) / sizeof(YTLSABRVideoFormats[0]); i++) {
+        if (height == 0 || height == YTLSABRVideoFormats[i].height) [itags addObject:@(YTLSABRVideoFormats[i].itag)];
+    }
+    return itags;
+}
+
+static NSData *YTLSABRAudioFormat(NSData *body) {
+    return YTLSABRFormat(body, 16, @[@140, @139, @141]);
+}
+
+NSArray<NSNumber *> *YTLSABRDownloadHeights(NSURLRequest *request) {
+    NSData *body = request.HTTPBody;
+    if (!body.length || !YTLSABRMediaURL(request.URL) || YTLSABRURLExpired(request.URL) || !YTLSABRAudioFormat(body)) return @[];
+    NSArray<NSData *> *formats = [(YTLProtoMessages(body, 17) ?: @[]) arrayByAddingObjectsFromArray:YTLSABRConfiguredFormats(body) ?: @[]];
+    NSMutableSet<NSNumber *> *itags = [NSMutableSet set];
+    for (NSData *format in formats) {
+        NSNumber *itag = YTLProtoNumber(format, 1);
+        if (itag) [itags addObject:itag];
+    }
+    NSMutableSet<NSNumber *> *heights = [NSMutableSet set];
+    for (NSUInteger i = 0; i < sizeof(YTLSABRVideoFormats) / sizeof(YTLSABRVideoFormats[0]); i++) {
+        if ([itags containsObject:@(YTLSABRVideoFormats[i].itag)]) [heights addObject:@(YTLSABRVideoFormats[i].height)];
+    }
+    return [heights.allObjects sortedArrayUsingSelector:@selector(compare:)];
 }
 
 @interface YTLSABRSegment : NSObject
@@ -328,6 +367,7 @@ static BOOL YTLSABRShouldRetry(NSHTTPURLResponse *response, NSError *error) {
 @property (nonatomic, strong) NSURL *directory;
 @property (nonatomic, strong) NSData *playbackCookie;
 @property (nonatomic, copy) NSString *videoID;
+@property (nonatomic) NSInteger height;
 @property (nonatomic, strong) YTLSABRTrack *video;
 @property (nonatomic, strong) YTLSABRTrack *audio;
 @property (nonatomic, strong) dispatch_queue_t queue;
@@ -363,8 +403,8 @@ static YTLSABRTrack *YTLSABROpenTrack(NSURL *directory, NSString *filename, NSSt
     self.directory = directory;
     NSData *body = self.templateRequest.HTTPBody;
     self.video = YTLSABROpenTrack(directory, @"video.mp4", @"video/mp4",
-        YTLSABRFormat(body, 17, @[@137, @136, @135, @134, @133, @160, @299, @298, @266, @264, @399, @398, @397, @396, @395, @394]));
-    self.audio = YTLSABROpenTrack(directory, @"audio.m4a", @"audio/mp4", YTLSABRFormat(body, 16, @[@140, @139, @141]));
+        YTLSABRFormat(body, 17, YTLSABRVideoItags(self.height)));
+    self.audio = YTLSABROpenTrack(directory, @"audio.m4a", @"audio/mp4", YTLSABRAudioFormat(body));
     if (!self.video || !self.audio) {
         [self finish:nil error:@"VideoSABRNoFormats"];
         return;
@@ -598,12 +638,13 @@ static YTLSABRTrack *YTLSABROpenTrack(NSURL *directory, NSString *filename, NSSt
 }
 @end
 
-dispatch_block_t YTLStartSABRDownload(NSURLRequest *request, NSString *videoID, YTLVideoDownloadProgress progress,
+dispatch_block_t YTLStartSABRDownload(NSURLRequest *request, NSString *videoID, NSInteger height, YTLVideoDownloadProgress progress,
                                       void (^completion)(NSURL *, NSString *)) {
     YTLSABRDownload *job = [YTLSABRDownload new];
     job.queue = dispatch_queue_create("com.dvntm.ytlite.sabr-download", DISPATCH_QUEUE_SERIAL);
     job.templateRequest = request;
     job.videoID = videoID;
+    job.height = height;
     job.progress = progress;
     job.completion = completion;
     dispatch_async(job.queue, ^{ [job start]; });

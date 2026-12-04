@@ -227,7 +227,7 @@ static void YTLCollectPlayerFormats(id provider, SEL selected, SEL available, YT
     YTLCollectDownloadStreams(YTLMediaObjectProperty(provider, available), kind, video, audio);
 }
 
-NSArray<NSArray<NSURL *> *> *YTLVideoDownloadPlans(NSArray *sources, NSArray *formatProviders) {
+NSDictionary<NSNumber *, NSArray<NSArray<NSURL *> *> *> *YTLVideoDownloadPlansByHeight(NSArray *sources, NSArray *formatProviders) {
     NSMutableArray<YTLDownloadStream *> *video = [NSMutableArray array];
     NSMutableArray<YTLDownloadStream *> *audio = [NSMutableArray array];
     for (id source in sources) {
@@ -249,12 +249,26 @@ NSArray<NSArray<NSURL *> *> *YTLVideoDownloadPlans(NSArray *sources, NSArray *fo
         return left.defaultAudio ? NSOrderedAscending : NSOrderedDescending;
     }];
     NSMutableOrderedSet<NSArray<NSURL *> *> *plans = [NSMutableOrderedSet orderedSet];
+    NSMutableDictionary<NSNumber *, NSMutableOrderedSet<NSArray<NSURL *> *> *> *byHeight = [NSMutableDictionary dictionary];
     for (YTLDownloadStream *audioStream in audio) {
         for (YTLDownloadStream *videoStream in video) {
-            if (![audioStream.url isEqual:videoStream.url]) [plans addObject:@[videoStream.url, audioStream.url]];
+            if ([audioStream.url isEqual:videoStream.url]) continue;
+            NSArray<NSURL *> *plan = @[videoStream.url, audioStream.url];
+            [plans addObject:plan];
+            if (videoStream.height <= 0) continue;
+            NSNumber *height = @(videoStream.height);
+            if (!byHeight[height]) byHeight[height] = [NSMutableOrderedSet orderedSet];
+            [byHeight[height] addObject:plan];
         }
     }
-    return plans.array;
+    NSMutableDictionary<NSNumber *, NSArray<NSArray<NSURL *> *> *> *groups = [NSMutableDictionary dictionary];
+    if (plans.count) groups[@0] = plans.array;
+    for (NSNumber *height in byHeight) groups[height] = byHeight[height].array;
+    return groups;
+}
+
+NSArray<NSArray<NSURL *> *> *YTLVideoDownloadPlans(NSArray *sources, NSArray *formatProviders) {
+    return YTLVideoDownloadPlansByHeight(sources, formatProviders)[@0] ?: @[];
 }
 
 static AVAssetTrack *YTLLocalTrack(AVURLAsset *asset, AVMediaType type) {

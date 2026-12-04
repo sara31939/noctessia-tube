@@ -113,6 +113,11 @@ static void testDownloadPlans(void) {
     NSArray *expected = @[@[bestVideoURL, defaultAudioURL], @[videoURL, defaultAudioURL],
                           @[bestVideoURL, alternateAudioURL], @[videoURL, alternateAudioURL]];
     NSCAssert([plans isEqualToArray:expected], @"Pair each video-only track with audio, preferring default audio and higher quality");
+    NSDictionary *byHeight = YTLVideoDownloadPlansByHeight(YTLPlaybackSourcesForVideo(@[response], videoID), @[]);
+    NSCAssert([byHeight[@0] isEqual:expected], @"Keep automatic selection in the original order");
+    NSCAssert(([byHeight[@1080] isEqual:@[@[videoURL, defaultAudioURL], @[videoURL, alternateAudioURL]]]),
+              @"Select only the requested video height, retaining the available audio tracks");
+    NSCAssert(!byHeight[@2160], @"Do not offer the height of streams rejected by the URL checks");
     NSCAssert(YTLVideoDownloadPlans(YTLPlaybackSourcesForVideo(@[response], @"aaaaaaaaaaa"), @[]).count == 0,
               @"Media for a different video must never be selected");
 
@@ -154,6 +159,24 @@ static void testSABRPlaybackBinding(void) {
     NSCAssert(!YTLSABRRequestForVideo(@[@"wrong-host"], @[]), @"Only accept native Googlevideo media requests");
 }
 
+static void testSABRDownloadHeights(void) {
+    const uint8_t data[] = {
+        0x0a, 0x02, 0x08, 0x01,
+        0x2a, 0x0c, 0x0a, 0x0a, 0x32, 0x03, 0x08, 0x88, 0x01, 0x32, 0x03, 0x08, 0x8c, 0x01,
+        0x8a, 0x01, 0x03, 0x08, 0x89, 0x01,
+        0x8a, 0x01, 0x03, 0x08, 0xab, 0x02,
+        0x8a, 0x01, 0x03, 0x08, 0xf8, 0x01,
+    };
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:
+        @"https://r1.googlevideo.com/videoplayback?id=resolution-test"]];
+    request.HTTPMethod = @"POST";
+    request.HTTPBody = [NSData dataWithBytes:data length:sizeof(data)];
+    NSCAssert(([YTLSABRDownloadHeights(request) isEqual:@[@720, @1080]]),
+              @"Offer unique MP4 heights from the current preferred and configured formats");
+    request.URL = [NSURL URLWithString:@"https://r1.googlevideo.com/videoplayback?expire=1"];
+    NSCAssert(!YTLSABRDownloadHeights(request).count, @"Expired playback sessions do not advertise heights");
+}
+
 int main(void) {
     @autoreleasepool {
         SEL getter = @selector(playerResponse);
@@ -166,6 +189,7 @@ int main(void) {
         testDownloadPlans();
         testNativeFormatsWithoutRawResponse();
         testSABRPlaybackBinding();
+        testSABRDownloadHeights();
     }
     return 0;
 }
