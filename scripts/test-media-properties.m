@@ -22,6 +22,7 @@
 @interface TestPlaybackSource : NSObject
 @property (nonatomic, copy) NSString *videoId;
 @property (nonatomic, copy) NSString *videoID;
+@property (nonatomic, copy) NSString *title;
 @property (nonatomic, strong) id playerData;
 @property (nonatomic, strong) id streamingData;
 @property (nonatomic, strong) NSArray *formatsArray;
@@ -56,11 +57,18 @@ static void testPlaybackStreams(void) {
     wrapper.streamingData = streaming;
     TestPlaybackSource *stale = [TestPlaybackSource new];
     stale.videoId = @"aaaaaaaaaaa";
+    stale.title = @"Previous video";
+    matching.title = @"  選択した動画  \n";
 
     NSArray *sources = YTLPlaybackSourcesForVideo(@[stale, wrapper, wrapper], videoID);
     NSCAssert(([sources isEqual:@[matching, wrapper]]), @"Keep the matching native wrapper and data only once");
+    NSCAssert([YTLPlaybackTitleFromSources(sources) isEqual:@"選択した動画"], @"Read the title from the matching player data");
+    matching.title = @" \n";
+    wrapper.title = @"Fallback title";
+    NSCAssert([YTLPlaybackTitleFromSources(sources) isEqual:@"Fallback title"], @"Skip empty titles");
     matching.videoId = @"bbbbbbbbbbb";
-    NSCAssert(YTLPlaybackSourcesForVideo(@[wrapper], videoID).count == 0, @"Reject a response for a different video");
+    NSArray *mismatched = YTLPlaybackSourcesForVideo(@[stale, wrapper], videoID);
+    NSCAssert(mismatched.count == 0 && !YTLPlaybackTitleFromSources(mismatched), @"Reject titles and streams for a different video");
 }
 
 static TestPlaybackSource *stream(NSString *url, NSString *mime, NSString *quality) {

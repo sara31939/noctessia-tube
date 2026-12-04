@@ -511,6 +511,7 @@ static NSString *const YTLDownloadToastCategory = @"com.dvntm.ytlite.video-downl
     label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
     label.adjustsFontForContentSizeCategory = YES;
     label.numberOfLines = 0;
+    label.lineBreakMode = NSLineBreakByWordWrapping;
     label.textColor = UIColor.whiteColor;
 
     UIProgressView *bar = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
@@ -570,6 +571,7 @@ static NSString *const YTLDownloadToastCategory = @"com.dvntm.ytlite.video-downl
 
 @interface YTLVideoDownload : NSObject
 @property (nonatomic, strong) UIProgressView *progressBar;
+@property (nonatomic, copy) NSString *videoTitle;
 @property (nonatomic, copy) dispatch_block_t cancelTransfer;
 @property (nonatomic, strong) NSURL *file;
 @property (nonatomic, copy) NSString *resultMessage;
@@ -629,7 +631,8 @@ static YTLVideoDownload *YTLCurrentDownload;
         ![messageClass instancesRespondToSelector:@selector(initWithContentView:messageViewClass:)] || !viewClass) return;
 
     [manager dismissAndCallCompletionBlocksWithCategory:YTLDownloadToastCategory];
-    NSString *title = LOC(@"VideoDownloadInProgress");
+    NSString *status = LOC(@"VideoDownloadInProgress");
+    NSString *title = self.videoTitle.length ? [NSString stringWithFormat:@"%@\n%@", status, self.videoTitle] : status;
     __weak YTLVideoDownload *active = self;
     YTLDownloadToastContent *content = [[YTLDownloadToastContent alloc] initWithTitle:title cancel:^{ [active cancel]; }];
     content.progressBar.progress = self.fraction;
@@ -861,6 +864,7 @@ static YTPlayerViewController *YTLPlayerForControls(YTMainAppControlsOverlayView
     }
     NSString *videoID = [identifier copy];
     YTLVideoDownload *download = [YTLVideoDownload new];
+    download.videoTitle = YTLPlaybackTitleFromSources(watchResponseSourcesForVideo(player, videoID));
     YTLCurrentDownload = download;
     download.saveToPhotos = ytlBool(@"saveDownloadsToPhotos");
     [download applicationDidBecomeActive:nil];

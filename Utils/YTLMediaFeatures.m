@@ -143,6 +143,17 @@ NSArray *YTLPlaybackSourcesForVideo(NSArray *responses, NSString *videoID) {
     return sources;
 }
 
+NSString *YTLPlaybackTitleFromSources(NSArray *sources) {
+    for (id source in sources) {
+        id details = YTLMediaObjectProperty(source, @selector(videoDetails));
+        id value = YTLMediaObjectProperty(details, @selector(title));
+        if (![value isKindOfClass:NSString.class]) continue;
+        NSString *title = [value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (title.length) return title;
+    }
+    return nil;
+}
+
 static NSURL *YTLDirectMediaURL(id value) {
     NSURL *url = [value isKindOfClass:NSString.class] ? [NSURL URLWithString:value] : value;
     if (![url isKindOfClass:NSURL.class]) return nil;

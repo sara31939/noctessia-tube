@@ -4,6 +4,7 @@
 id YTLMediaObjectProperty(id object, SEL getter);
 NSString *YTLPlaybackVideoID(id response);
 NSArray *YTLPlaybackSourcesForVideo(NSArray *responses, NSString *videoID);
+NSString *YTLPlaybackTitleFromSources(NSArray *sources);
 void YTLSkipSponsorSegment(id player, NSString *videoID, NSTimeInterval time,
                            NSTimeInterval duration, void (^seek)(NSTimeInterval));
 
