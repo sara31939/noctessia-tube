@@ -1,6 +1,7 @@
 #import "YTLite.h"
 #import "Utils/YTLFeedAds.h"
 #import "Utils/YTLMediaFeatures.h"
+#import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 #import "../protobuf/objectivec/GPBDescriptor.h"
 
@@ -497,8 +498,148 @@ static NSString *const YTLDownloadToastCategory = @"com.dvntm.ytlite.video-downl
 %end
 %end
 
+static void YTLDrawDownloadProgress(CGContextRef context, CGRect bounds, CGFloat progress, CGFloat edgeOpacity, BOOL rightToLeft) {
+    const CGFloat height = 5.0;
+    CGRect track = CGRectMake(CGRectGetMinX(bounds), CGRectGetMidY(bounds) - height / 2.0, CGRectGetWidth(bounds), height);
+    CGPathRef trackPath = CGPathCreateWithRoundedRect(track, height / 2.0, height / 2.0, NULL);
+    CGContextSetRGBFillColor(context, 1, 1, 1, 0.3);
+    CGContextAddPath(context, trackPath);
+    CGContextFillPath(context);
+    CGPathRelease(trackPath);
+
+    CGFloat filledWidth = progress * CGRectGetWidth(track);
+    if (filledWidth <= 0) return;
+    CGRect fill = track;
+    if (rightToLeft) fill.origin.x = CGRectGetMaxX(track) - filledWidth;
+    fill.size.width = filledWidth;
+    CGFloat fillRadius = MIN(height, filledWidth) / 2.0;
+    CGPathRef fillPath = CGPathCreateWithRoundedRect(fill, fillRadius, fillRadius, NULL);
+    CGContextSetRGBFillColor(context, 0.64, 0.64, 0.64, 1);
+    CGContextAddPath(context, fillPath);
+    CGContextFillPath(context);
+    CGPathRelease(fillPath);
+
+    if (edgeOpacity <= 0) return;
+    static CGGradientRef edgeGradient;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+        const CGFloat colors[] = {1, 1, 1, 0, 1, 1, 1, 0.72, 1, 1, 1, 1};
+        const CGFloat stops[] = {0, 0.55, 1};
+        edgeGradient = CGGradientCreateWithColorComponents(colorSpace, colors, stops, 3);
+        CGColorSpaceRelease(colorSpace);
+    });
+
+    const CGFloat lineWidth = MIN(1.35, filledWidth / 3.0);
+    CGRect outline = CGRectInset(fill, lineWidth / 2.0, lineWidth / 2.0);
+    CGFloat radius = MIN(CGRectGetWidth(outline), CGRectGetHeight(outline)) / 2.0;
+    CGPathRef edgePath = CGPathCreateWithRoundedRect(outline, radius, radius, NULL);
+    CGFloat tipX = rightToLeft ? CGRectGetMinX(fill) : CGRectGetMaxX(fill);
+    CGFloat trailingWidth = MIN(filledWidth, 22.0);
+    CGFloat startX = tipX + (rightToLeft ? trailingWidth : -trailingWidth);
+    CGPoint start = CGPointMake(startX, CGRectGetMidY(track));
+    CGPoint finish = CGPointMake(tipX, CGRectGetMidY(track));
+
+    // Clip to the inset stroke so white stays on the contour.
+    CGContextSaveGState(context);
+    CGContextAddPath(context, edgePath);
+    CGContextSetLineWidth(context, lineWidth);
+    CGContextReplacePathWithStrokedPath(context);
+    CGContextClip(context);
+    CGContextSetAlpha(context, edgeOpacity);
+    CGContextDrawLinearGradient(context, edgeGradient, start, finish, 0);
+    CGContextRestoreGState(context);
+    CGPathRelease(edgePath);
+}
+
+@interface YTLDownloadProgressView : UIView
+@property (nonatomic, strong) CADisplayLink *displayLink;
+@property (nonatomic) CFTimeInterval animationStart;
+@property (nonatomic) float startProgress;
+@property (nonatomic) float targetProgress;
+@property (nonatomic) float displayedProgress;
+@property (nonatomic) CGFloat edgeOpacity;
+- (void)setProgress:(float)progress;
+- (void)advanceToProgress:(float)progress;
+@end
+
+@implementation YTLDownloadProgressView
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.opaque = NO;
+        self.contentMode = UIViewContentModeRedraw;
+        self.isAccessibilityElement = YES;
+        self.accessibilityTraits = UIAccessibilityTraitUpdatesFrequently;
+    }
+    return self;
+}
+
+- (CGSize)intrinsicContentSize { return CGSizeMake(UIViewNoIntrinsicMetric, 20); }
+
+- (NSString *)accessibilityValue {
+    return [NSNumberFormatter localizedStringFromNumber:@(self.displayedProgress) numberStyle:NSNumberFormatterPercentStyle];
+}
+
+- (void)drawRect:(CGRect)rect {
+    BOOL rightToLeft = self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+    YTLDrawDownloadProgress(UIGraphicsGetCurrentContext(), self.bounds, self.displayedProgress, self.edgeOpacity, rightToLeft);
+}
+
+- (void)finishProgressAnimation {
+    [self.displayLink invalidate];
+    self.displayLink = nil;
+    self.displayedProgress = self.targetProgress;
+    self.edgeOpacity = 0;
+    [self setNeedsDisplay];
+}
+
+- (void)setProgress:(float)progress {
+    self.targetProgress = progress;
+    [self finishProgressAnimation];
+}
+
+- (void)advanceToProgress:(float)progress {
+    if (progress <= self.targetProgress) return;
+    if (!self.window || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
+        [self setProgress:progress];
+        return;
+    }
+
+    self.targetProgress = progress;
+    self.startProgress = UIAccessibilityIsReduceMotionEnabled() ? progress : self.displayedProgress;
+    self.animationStart = CACurrentMediaTime();
+    if (!self.displayLink) {
+        self.displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(animateProgress:)];
+        [self.displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    }
+}
+
+- (void)animateProgress:(CADisplayLink *)link {
+    const CFTimeInterval moveDuration = 0.28;
+    const CFTimeInterval fadeDuration = 0.20;
+    CFTimeInterval elapsed = MAX(0.0, link.timestamp - self.animationStart);
+    if (elapsed >= moveDuration + fadeDuration || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
+        [self finishProgressAnimation];
+        return;
+    }
+
+    double remaining = MAX(0.0, 1.0 - elapsed / moveDuration);
+    self.displayedProgress = self.targetProgress - (self.targetProgress - self.startProgress) * remaining * remaining;
+    self.edgeOpacity = MIN(1.0, (moveDuration + fadeDuration - elapsed) / fadeDuration);
+    [self setNeedsDisplay];
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (!self.window && self.displayLink) [self finishProgressAnimation];
+}
+
+@end
+
 @interface YTLDownloadToastContent : UIStackView
-@property (nonatomic, strong, readonly) UIProgressView *progressBar;
+@property (nonatomic, strong, readonly) YTLDownloadProgressView *progressBar;
 @property (nonatomic, copy) dispatch_block_t cancel;
 - (instancetype)initWithTitle:(NSString *)title cancel:(dispatch_block_t)cancel;
 @end
@@ -514,9 +655,7 @@ static NSString *const YTLDownloadToastCategory = @"com.dvntm.ytlite.video-downl
     label.lineBreakMode = NSLineBreakByWordWrapping;
     label.textColor = UIColor.whiteColor;
 
-    UIProgressView *bar = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
-    bar.trackTintColor = [UIColor.whiteColor colorWithAlphaComponent:0.3];
-    bar.progressTintColor = UIColor.whiteColor;
+    YTLDownloadProgressView *bar = [[YTLDownloadProgressView alloc] initWithFrame:CGRectZero];
     bar.accessibilityLabel = title;
 
     UIButton *cancelButton = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -570,7 +709,7 @@ static NSString *const YTLDownloadToastCategory = @"com.dvntm.ytlite.video-downl
 @end
 
 @interface YTLVideoDownload : NSObject
-@property (nonatomic, strong) UIProgressView *progressBar;
+@property (nonatomic, strong) YTLDownloadProgressView *progressBar;
 @property (nonatomic, copy) NSString *videoTitle;
 @property (nonatomic, copy) dispatch_block_t cancelTransfer;
 @property (nonatomic, strong) NSURL *file;
@@ -635,7 +774,7 @@ static YTLVideoDownload *YTLCurrentDownload;
     NSString *title = self.videoTitle.length ? [NSString stringWithFormat:@"%@\n%@", status, self.videoTitle] : status;
     __weak YTLVideoDownload *active = self;
     YTLDownloadToastContent *content = [[YTLDownloadToastContent alloc] initWithTitle:title cancel:^{ [active cancel]; }];
-    content.progressBar.progress = self.fraction;
+    [content.progressBar setProgress:self.fraction];
     self.progressBar = content.progressBar;
 
     YTHUDSnackbarMessage *message = [[messageClass alloc] initWithContentView:content messageViewClass:viewClass];
@@ -648,7 +787,7 @@ static YTLVideoDownload *YTLCurrentDownload;
 - (void)updateProgress:(double)fraction {
     if (self.finished || !isfinite(fraction) || fraction <= self.fraction) return;
     self.fraction = (float)fmin(fraction, 1.0);
-    [self.progressBar setProgress:self.fraction animated:YES];
+    [self.progressBar advanceToProgress:self.fraction];
 }
 
 - (void)cancel {
