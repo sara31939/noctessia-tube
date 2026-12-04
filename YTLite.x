@@ -498,7 +498,7 @@ static NSString *const YTLDownloadToastCategory = @"com.dvntm.ytlite.video-downl
 %end
 %end
 
-static void YTLDrawDownloadProgress(CGContextRef context, CGRect bounds, CGFloat progress, CGFloat edgeOpacity, BOOL rightToLeft) {
+static void YTLDrawDownloadProgress(CGContextRef context, CGRect bounds, CGFloat progress, CGFloat glowOpacity, BOOL rightToLeft) {
     const CGFloat height = 5.0;
     CGRect track = CGRectMake(CGRectGetMinX(bounds), CGRectGetMidY(bounds) - height / 2.0, CGRectGetWidth(bounds), height);
     CGPathRef trackPath = CGPathCreateWithRoundedRect(track, height / 2.0, height / 2.0, NULL);
@@ -517,16 +517,18 @@ static void YTLDrawDownloadProgress(CGContextRef context, CGRect bounds, CGFloat
     CGContextSetRGBFillColor(context, 0.64, 0.64, 0.64, 1);
     CGContextAddPath(context, fillPath);
     CGContextFillPath(context);
-    CGPathRelease(fillPath);
 
-    if (edgeOpacity <= 0) return;
-    static CGGradientRef edgeGradient;
+    if (glowOpacity <= 0) {
+        CGPathRelease(fillPath);
+        return;
+    }
+    static CGGradientRef glowGradient;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
         const CGFloat colors[] = {1, 1, 1, 0, 1, 1, 1, 0.72, 1, 1, 1, 1};
         const CGFloat stops[] = {0, 0.55, 1};
-        edgeGradient = CGGradientCreateWithColorComponents(colorSpace, colors, stops, 3);
+        glowGradient = CGGradientCreateWithColorComponents(colorSpace, colors, stops, 3);
         CGColorSpaceRelease(colorSpace);
     });
 
@@ -540,14 +542,22 @@ static void YTLDrawDownloadProgress(CGContextRef context, CGRect bounds, CGFloat
     CGPoint start = CGPointMake(startX, CGRectGetMidY(track));
     CGPoint finish = CGPointMake(tipX, CGRectGetMidY(track));
 
-    // Clip to the inset stroke so white stays on the contour.
+    CGContextSaveGState(context);
+    CGContextAddPath(context, fillPath);
+    CGContextClip(context);
+    CGContextSetAlpha(context, glowOpacity * 0.65);
+    CGContextDrawLinearGradient(context, glowGradient, start, finish, 0);
+    CGContextRestoreGState(context);
+    CGPathRelease(fillPath);
+
+    // Use the same taper for the brighter outline.
     CGContextSaveGState(context);
     CGContextAddPath(context, edgePath);
     CGContextSetLineWidth(context, lineWidth);
     CGContextReplacePathWithStrokedPath(context);
     CGContextClip(context);
-    CGContextSetAlpha(context, edgeOpacity);
-    CGContextDrawLinearGradient(context, edgeGradient, start, finish, 0);
+    CGContextSetAlpha(context, glowOpacity);
+    CGContextDrawLinearGradient(context, glowGradient, start, finish, 0);
     CGContextRestoreGState(context);
     CGPathRelease(edgePath);
 }
@@ -558,7 +568,7 @@ static void YTLDrawDownloadProgress(CGContextRef context, CGRect bounds, CGFloat
 @property (nonatomic) float startProgress;
 @property (nonatomic) float targetProgress;
 @property (nonatomic) float displayedProgress;
-@property (nonatomic) CGFloat edgeOpacity;
+@property (nonatomic) CGFloat glowOpacity;
 - (void)setProgress:(float)progress;
 - (void)advanceToProgress:(float)progress;
 @end
@@ -584,14 +594,14 @@ static void YTLDrawDownloadProgress(CGContextRef context, CGRect bounds, CGFloat
 
 - (void)drawRect:(CGRect)rect {
     BOOL rightToLeft = self.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
-    YTLDrawDownloadProgress(UIGraphicsGetCurrentContext(), self.bounds, self.displayedProgress, self.edgeOpacity, rightToLeft);
+    YTLDrawDownloadProgress(UIGraphicsGetCurrentContext(), self.bounds, self.displayedProgress, self.glowOpacity, rightToLeft);
 }
 
 - (void)finishProgressAnimation {
     [self.displayLink invalidate];
     self.displayLink = nil;
     self.displayedProgress = self.targetProgress;
-    self.edgeOpacity = 0;
+    self.glowOpacity = 0;
     [self setNeedsDisplay];
 }
 
@@ -627,7 +637,7 @@ static void YTLDrawDownloadProgress(CGContextRef context, CGRect bounds, CGFloat
 
     double remaining = MAX(0.0, 1.0 - elapsed / moveDuration);
     self.displayedProgress = self.targetProgress - (self.targetProgress - self.startProgress) * remaining * remaining;
-    self.edgeOpacity = MIN(1.0, (moveDuration + fadeDuration - elapsed) / fadeDuration);
+    self.glowOpacity = MIN(1.0, (moveDuration + fadeDuration - elapsed) / fadeDuration);
     [self setNeedsDisplay];
 }
 
