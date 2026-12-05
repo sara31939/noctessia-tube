@@ -90,7 +90,7 @@ static NSString *GetCacheSize() {
     self.tabs = [tabs.array mutableCopy];
     [self.tableView registerClass:YTLTabEditorCell.class forCellReuseIdentifier:@"Tab"];
     [self setEditing:YES animated:NO];
-    self.tableView.allowsSelectionDuringEditing = NO;
+    self.tableView.allowsSelectionDuringEditing = YES;
 }
 
 - (void)closeEditor {
@@ -159,12 +159,41 @@ static NSString *GetCacheSize() {
     return YES;
 }
 
-- (void)tableView:(UITableView *)tableView moveRowAtIndexPath:(NSIndexPath *)source toIndexPath:(NSIndexPath *)destination {
-    NSString *identifier = self.tabs[source.row];
-    [self.tabs removeObjectAtIndex:source.row];
-    [self.tabs insertObject:identifier atIndex:destination.row];
+- (void)moveTabFromRow:(NSUInteger)source toRow:(NSUInteger)destination {
+    NSString *identifier = self.tabs[source];
+    [self.tabs removeObjectAtIndex:source];
+    [self.tabs insertObject:identifier atIndex:destination];
     [[YTLUserDefaults standardUserDefaults] setObject:self.tabs.copy forKey:@"tabOrder"];
     YTLRefreshPivotBar(self.tabWindow);
+}
+
+- (void)tableView:(UITableView *)tableView moveRowAtIndexPath:(NSIndexPath *)source toIndexPath:(NSIndexPath *)destination {
+    [self moveTabFromRow:source.row toRow:destination.row];
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    NSUInteger row = indexPath.row;
+    UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
+    UIAlertController *menu = [UIAlertController alertControllerWithTitle:LOC(YTLTabTitleKeys()[self.tabs[row]])
+        message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak YTLTabOrderViewController *editor = self;
+    if (row > 0) {
+        [menu addAction:[UIAlertAction actionWithTitle:LOC(@"TabBarMoveUp") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+            [editor moveTabFromRow:row toRow:row - 1];
+            [editor.tableView reloadData];
+        }]];
+    }
+    if (row + 1 < self.tabs.count) {
+        [menu addAction:[UIAlertAction actionWithTitle:LOC(@"TabBarMoveDown") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+            [editor moveTabFromRow:row toRow:row + 1];
+            [editor.tableView reloadData];
+        }]];
+    }
+    [menu addAction:[UIAlertAction actionWithTitle:LOC(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    menu.popoverPresentationController.sourceView = cell ?: tableView;
+    menu.popoverPresentationController.sourceRect = menu.popoverPresentationController.sourceView.bounds;
+    [self presentViewController:menu animated:YES completion:nil];
 }
 @end
 

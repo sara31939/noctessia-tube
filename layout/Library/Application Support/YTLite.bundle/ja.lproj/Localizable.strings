@@ -352,5 +352,7 @@
 "sb_filler" = "つなぎの区間をスキップ";
 "sb_fillerDesc" = "本題から外れたつなぎや冗談をスキップします。";
 "EditTabBar" = "下部のタブバーを編集";
-"TabBarEditInstructions" = "スイッチでタブを表示・非表示にできます。右端のハンドルをドラッグすると並べ替えられます。";
+"TabBarEditInstructions" = "スイッチでタブを表示・非表示にできます。右端のハンドルをドラッグするか、タブの名前をタップして並べ替えます。";
 "TabBarKeepOneTab" = "移動先のタブを少なくとも1つ表示してください。";
+"TabBarMoveUp" = "上へ移動";
+"TabBarMoveDown" = "下へ移動";

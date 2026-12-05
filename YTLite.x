@@ -2010,22 +2010,29 @@ static char visiblePivotIdentifiersKey;
 static char originalPivotRendererKey;
 static char appliedPivotRendererKey;
 static char pivotEditGestureKey;
-static NSHashTable<UIView<YTLPivotBarEditing> *> *attachedPivotBars;
+static char pendingPivotSelectionKey;
+static NSMapTable<UIView<YTLPivotBarEditing> *, UIWindow *> *pivotBarWindows;
 
 static void YTLRegisterPivotBar(UIView<YTLPivotBarEditing> *bar) {
     if (!bar.window) return;
-    if (!attachedPivotBars) attachedPivotBars = [NSHashTable weakObjectsHashTable];
-    [attachedPivotBars addObject:bar];
+    if (!pivotBarWindows) pivotBarWindows = [NSMapTable weakToWeakObjectsMapTable];
+    [pivotBarWindows setObject:bar.window forKey:bar];
+}
+
+static BOOL YTLPivotBarBelongsToWindow(UIView<YTLPivotBarEditing> *bar, UIWindow *window) {
+    if (!window) return YES;
+    UIWindow *registeredWindow = [pivotBarWindows objectForKey:bar];
+    return registeredWindow == window || (window.windowScene && registeredWindow.windowScene == window.windowScene);
 }
 
 NSArray<NSString *> *YTLVisibleTabIdentifiers(UIWindow *window) {
     if (!window) return @[];
     NSArray<NSString *> *attachedIdentifiers = @[];
-    for (UIView<YTLPivotBarEditing> *bar in attachedPivotBars) {
-        if (bar.window != window) continue;
+    for (UIView<YTLPivotBarEditing> *bar in pivotBarWindows.keyEnumerator) {
+        if (!YTLPivotBarBelongsToWindow(bar, window)) continue;
         NSArray *identifiers = objc_getAssociatedObject(bar, &visiblePivotIdentifiersKey);
         if (!identifiers.count) continue;
-        if (!bar.hidden && bar.alpha > 0) return identifiers;
+        if (bar.window && !bar.hidden && bar.alpha > 0) return identifiers;
         attachedIdentifiers = identifiers;
     }
     return attachedIdentifiers;
@@ -2039,17 +2046,22 @@ static NSString *YTLFirstNavigationTab(NSArray<NSString *> *identifiers) {
     return nil;
 }
 
+static YTPivotBarViewController *YTLControllerForPivotBar(UIView<YTLPivotBarEditing> *bar) {
+    id delegate = [bar respondsToSelector:@selector(delegate)] ? bar.delegate : nil;
+    if (![delegate isKindOfClass:%c(YTPivotBarViewController)]) return nil;
+    YTPivotBarViewController *controller = delegate;
+    if ([controller respondsToSelector:@selector(pivotBarView)] && (UIView *)controller.pivotBarView != bar) return nil;
+    return controller;
+}
+
 void YTLRefreshPivotBar(UIWindow *window) {
-    for (UIView<YTLPivotBarEditing> *bar in attachedPivotBars.allObjects) {
-        if (!bar.window || (window && bar.window != window)) continue;
+    for (UIView<YTLPivotBarEditing> *bar in pivotBarWindows.keyEnumerator.allObjects) {
+        // Full-screen YouTube settings can temporarily detach this view.
+        if (!YTLPivotBarBelongsToWindow(bar, window)) continue;
         YTIPivotBarRenderer *original = objc_getAssociatedObject(bar, &originalPivotRendererKey);
         if (!original) continue;
 
-        id delegate = [bar respondsToSelector:@selector(delegate)] ? bar.delegate : nil;
-        YTPivotBarViewController *controller = [delegate isKindOfClass:%c(YTPivotBarViewController)] ? delegate : nil;
-        if ([controller respondsToSelector:@selector(pivotBarView)] && (UIView *)controller.pivotBarView != bar) {
-            controller = nil;
-        }
+        YTPivotBarViewController *controller = YTLControllerForPivotBar(bar);
         NSString *selected = controller.selectedPivotIdentifier;
         [bar setRenderer:original];
 
@@ -2058,26 +2070,48 @@ void YTLRefreshPivotBar(UIWindow *window) {
         if ([controller respondsToSelector:@selector(applyPresentationStyle)]) [controller applyPresentationStyle];
 
         NSArray *available = objc_getAssociatedObject(bar, &visiblePivotIdentifiersKey);
+        objc_setAssociatedObject(bar, &pendingPivotSelectionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (selected && [available containsObject:selected]) {
             [bar selectItemWithPivotIdentifier:selected];
         } else if (selected) {
             NSString *fallback = YTLFirstNavigationTab(available);
-            if (fallback) [controller selectItemWithPivotIdentifier:fallback];
+            if (fallback && bar.window) {
+                [controller selectItemWithPivotIdentifier:fallback];
+            } else if (fallback) {
+                objc_setAssociatedObject(bar, &pendingPivotSelectionKey, fallback, OBJC_ASSOCIATION_COPY_NONATOMIC);
+            }
         }
     }
 }
 
 static NSString *YTLPivotIdentifier(YTIPivotBarSupportedRenderers *item) {
-    return item.pivotBarItemRenderer.pivotIdentifier ?: item.pivotBarIconOnlyItemRenderer.pivotIdentifier;
+    // The protobuf returns an empty string for an unset identifier.
+    NSString *identifier = item.pivotBarItemRenderer.pivotIdentifier;
+    if (identifier.length) return identifier;
+    identifier = item.pivotBarIconOnlyItemRenderer.pivotIdentifier;
+    return identifier.length ? identifier : nil;
 }
 
 static void YTLInstallPivotBarEditor(UIView<YTLPivotBarEditing> *bar) {
     YTLRegisterPivotBar(bar);
-    if (!bar.window || objc_getAssociatedObject(bar, &pivotEditGestureKey)) return;
-    UILongPressGestureRecognizer *press = [[UILongPressGestureRecognizer alloc] initWithTarget:bar action:@selector(ytlEditTabBar:)];
-    press.minimumPressDuration = 0.55;
-    [bar addGestureRecognizer:press];
-    objc_setAssociatedObject(bar, &pivotEditGestureKey, press, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UILongPressGestureRecognizer *press = objc_getAssociatedObject(bar, &pivotEditGestureKey);
+    if (!press) {
+        press = [[UILongPressGestureRecognizer alloc] initWithTarget:bar action:@selector(ytlEditTabBar:)];
+        press.minimumPressDuration = 0.55;
+        objc_setAssociatedObject(bar, &pivotEditGestureKey, press, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (press.view != bar) [bar addGestureRecognizer:press];
+
+    NSString *pendingSelection = objc_getAssociatedObject(bar, &pendingPivotSelectionKey);
+    if (bar.window && pendingSelection) {
+        objc_setAssociatedObject(bar, &pendingPivotSelectionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        YTPivotBarViewController *controller = YTLControllerForPivotBar(bar);
+        NSArray *available = objc_getAssociatedObject(bar, &visiblePivotIdentifiersKey);
+        NSString *selected = controller.selectedPivotIdentifier;
+        if ((!selected || ![available containsObject:selected]) && [available containsObject:pendingSelection]) {
+            [controller selectItemWithPivotIdentifier:pendingSelection];
+        }
+    }
 }
 
 static YTIPivotBarRenderer *YTLConfiguredPivotRenderer(UIView<YTLPivotBarEditing> *bar, YTIPivotBarRenderer *renderer) {
@@ -2092,7 +2126,6 @@ static YTIPivotBarRenderer *YTLConfiguredPivotRenderer(UIView<YTLPivotBarEditing
     if (renderer == objc_getAssociatedObject(bar, &appliedPivotRendererKey)) {
         return renderer;
     }
-    YTLRegisterPivotBar(bar);
     // Keep the native renderer available so editing can restore a hidden destination.
     objc_setAssociatedObject(bar, &originalPivotRendererKey, renderer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     YTIPivotBarRenderer *filtered = [(id)renderer copy];
@@ -2173,6 +2206,7 @@ static YTIPivotBarRenderer *YTLConfiguredPivotRenderer(UIView<YTLPivotBarEditing
 
 - (void)setRenderer:(YTIPivotBarRenderer *)renderer {
     %orig(YTLConfiguredPivotRenderer((UIView<YTLPivotBarEditing> *)self, renderer));
+    YTLInstallPivotBarEditor((UIView<YTLPivotBarEditing> *)self);
 }
 %end
 
@@ -2189,6 +2223,7 @@ static YTIPivotBarRenderer *YTLConfiguredPivotRenderer(UIView<YTLPivotBarEditing
 
 - (void)setRenderer:(YTIPivotBarRenderer *)renderer {
     %orig(YTLConfiguredPivotRenderer((UIView<YTLPivotBarEditing> *)self, renderer));
+    YTLInstallPivotBarEditor((UIView<YTLPivotBarEditing> *)self);
 }
 %end
 
