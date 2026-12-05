@@ -69,11 +69,11 @@ static NSDictionary<NSNumber *, NSArray<NSArray<NSURL *> *> *> *YTLWatchDownload
 // YouTube-X (https://github.com/PoomSmart/YouTube-X/)
 // Background Playback
 %hook YTIPlayabilityStatus
-- (BOOL)isPlayableInBackground { return ytlBool(@"backgroundPlayback") ? YES : NO; }
+- (BOOL)isPlayableInBackground { return ytlBool(@"backgroundPlayback") || %orig; }
 %end
 
 %hook MLVideo
-- (BOOL)playableInBackground { return ytlBool(@"backgroundPlayback") ? YES : NO; }
+- (BOOL)playableInBackground { return ytlBool(@"backgroundPlayback") || %orig; }
 %end
 
 // Disable Ads
@@ -435,16 +435,14 @@ static void YTLVideoToast(NSString *message, UIResponder *responder) {
     [[%c(YTToastResponderEvent) eventWithMessage:LOC(message) firstResponder:responder] send];
 }
 
-static void YTLSaveVideoToPhotos(NSURL *file, void (^completion)(NSString *errorKey)) {
+static void YTLAddToPhotos(dispatch_block_t changes, void (^completion)(NSString *errorKey)) {
     NSString *usage = [NSBundle.mainBundle objectForInfoDictionaryKey:@"NSPhotoLibraryAddUsageDescription"];
     if (![usage isKindOfClass:NSString.class] || !usage.length) {
         completion(@"VideoPhotoPermission");
         return;
     }
     dispatch_block_t write = ^{
-        [PHPhotoLibrary.sharedPhotoLibrary performChanges:^{
-            [PHAssetChangeRequest creationRequestForAssetFromVideoAtFileURL:file];
-        } completionHandler:^(BOOL success, NSError *error) {
+        [PHPhotoLibrary.sharedPhotoLibrary performChanges:changes completionHandler:^(BOOL success, NSError *error) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 completion(success ? nil : @"VideoPhotoSaveFailed");
             });
@@ -852,7 +850,10 @@ static YTLVideoDownload *YTLCurrentDownload;
     if (self.file && self.saveToPhotos) {
         self.saveToPhotos = NO;
         self.savingPhotos = YES;
-        YTLSaveVideoToPhotos(self.file, ^(NSString *error) {
+        NSURL *file = self.file;
+        YTLAddToPhotos(^{
+            [PHAssetChangeRequest creationRequestForAssetFromVideoAtFileURL:file];
+        }, ^(NSString *error) {
             self.savingPhotos = NO;
             self.resultMessage = error ?: @"Saved";
             if (!error) {
@@ -940,6 +941,7 @@ static void YTLWaitForSABRRequest(YTPlayerViewController *player, NSString *vide
 static void YTLStartSelectedVideoDownload(YTLVideoDownload *download, NSString *videoID, NSArray<NSArray<NSURL *> *> *plans,
                                           NSURLRequest *request, NSInteger height) {
     if (!download || YTLCurrentDownload != download || download.finished) return;
+    [download hideProgress];
     download.progressMessage = @"VideoDownloadInProgress";
     [download applicationDidBecomeActive:nil];
 
@@ -951,7 +953,19 @@ static void YTLStartSelectedVideoDownload(YTLVideoDownload *download, NSString *
         else YTLRemoveVideoDownload(file);
     };
     if (plans.count) {
-        download.cancelTransfer = YTLStartVideoDownload(plans, videoID, progress, ^(NSURL *file) { completed(file, nil); });
+        download.cancelTransfer = YTLStartVideoDownload(plans, videoID, progress, ^(NSURL *file) {
+            YTLVideoDownload *job = active;
+            if (!file && job && !job.finished && YTLCurrentDownload == job) {
+                NSArray<NSNumber *> *available = YTLSABRDownloadHeights(request);
+                if (available.count && (height == 0 || [available containsObject:@(height)])) {
+                    job.fraction = 0;
+                    [job.progressBar setProgress:0];
+                    job.cancelTransfer = YTLStartSABRDownload(request, videoID, height, progress, completed);
+                    return;
+                }
+            }
+            completed(file, nil);
+        });
     } else if (request) {
         download.cancelTransfer = YTLStartSABRDownload(request, videoID, height, progress, completed);
     } else {
@@ -1718,9 +1732,16 @@ static BOOL YTLIsShortsCommand(id command) {
     id browse = YTLMediaObjectProperty(command, @selector(browseEndpoint));
     if ([YTLMediaObjectProperty(browse, @selector(browseId)) isEqual:@"FEshorts"]) return YES;
     id endpoint = YTLMediaObjectProperty(command, @selector(URLEndpoint));
-    id url = YTLMediaObjectProperty(endpoint, @selector(URL));
-    if (![url isKindOfClass:NSString.class]) url = YTLMediaObjectProperty(endpoint, @selector(url));
-    return [url isKindOfClass:NSString.class] && YTLIsShortsURL([NSURL URLWithString:url]);
+    id url = YTLMediaObjectProperty(endpoint, @selector(URL)) ?: YTLMediaObjectProperty(endpoint, @selector(url));
+    if ([url isKindOfClass:NSString.class]) url = [NSURL URLWithString:url];
+    return [url isKindOfClass:NSURL.class] && YTLIsShortsURL(url);
+}
+
+static void YTLReportImageAction(UIResponder *responder, NSString *status, NSError *error) {
+    NSString *message = !error ? LOC(status) : [NSString stringWithFormat:@"%@: %@", LOC(@"Error"), error.localizedDescription];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[%c(YTToastResponderEvent) eventWithMessage:message firstResponder:responder] send];
+    });
 }
 
 static void downloadImageFromURL(UIResponder *responder, NSURL *URL, BOOL download) {
@@ -1737,41 +1758,53 @@ static void downloadImageFromURL(UIResponder *responder, NSURL *URL, BOOL downlo
             NSString *newURL = [URLString stringByReplacingOccurrencesOfString:[URLString substringFromIndex:croppedURL.location] withString:@"nd-v1"];
             downloadURL = [NSURL URLWithString:newURL];
         }
-    } else {
-        downloadURL = URL;
+    } else downloadURL = [NSURL URLWithString:URLString ?: @""];
+
+    if (!downloadURL.host.length || ![downloadURL.scheme.lowercaseString isEqualToString:@"https"]) {
+        YTLReportImageAction(responder, @"ImageLoadFailed", nil);
+        return;
     }
 
     NSURLSession *session = [NSURLSession sharedSession];
     [[session dataTaskWithURL:downloadURL completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        if (data) {
-            if (download) {
-                [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
+        UIImage *image = !error && data.length ? [UIImage imageWithData:data] : nil;
+        if (!image) {
+            YTLReportImageAction(responder, @"ImageLoadFailed", error);
+        } else if (download) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                YTLAddToPhotos(^{
                     PHAssetCreationRequest *request = [PHAssetCreationRequest creationRequestForAsset];
                     [request addResourceWithType:PHAssetResourceTypePhoto data:data options:nil];
-                } completionHandler:^(BOOL success, NSError *error) {
-                    [[%c(YTToastResponderEvent) eventWithMessage:success ? LOC(@"Saved") : [NSString stringWithFormat:LOC(@"%@: %@"), LOC(@"Error"), error.localizedDescription] firstResponder:responder] send];
-                }];
-            } else {
-                [UIPasteboard generalPasteboard].image = [UIImage imageWithData:data];
-                [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"Copied") firstResponder:responder] send];
-            }
+                }, ^(NSString *saveError) { YTLVideoToast(saveError ?: @"Saved", responder); });
+            });
         } else {
-            [[%c(YTToastResponderEvent) eventWithMessage:[NSString stringWithFormat:LOC(@"%@: %@"), LOC(@"Error"), error.localizedDescription] firstResponder:responder] send];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                UIPasteboard.generalPasteboard.image = image;
+                YTLVideoToast(@"Copied", responder);
+            });
         }
     }] resume];
 }
 
-static void genImageFromLayer(CALayer *layer, UIColor *backgroundColor, void (^completionHandler)(UIImage *)) {
-    UIGraphicsBeginImageContextWithOptions(layer.frame.size, NO, 0.0);
-    CGContextRef context = UIGraphicsGetCurrentContext();
-    CGContextSetFillColorWithColor(context, backgroundColor.CGColor);
-    CGContextFillRect(context, CGRectMake(0, 0, layer.frame.size.width, layer.frame.size.height));
-    [layer renderInContext:context];
-    UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
-    UIGraphicsEndImageContext();
-
-    if (completionHandler) {
-        completionHandler(image);
+static void YTLPerformLayerImageAction(CALayer *layer, UIColor *backgroundColor, UIResponder *responder, BOOL save) {
+    CGSize size = layer.bounds.size;
+    if (!layer || !isfinite(size.width) || !isfinite(size.height) || size.width <= 0 || size.height <= 0) {
+        YTLVideoToast(@"ImageRenderFailed", responder);
+        return;
+    }
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size];
+    UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        CGContextSetFillColorWithColor(context.CGContext, (backgroundColor ?: UIColor.clearColor).CGColor);
+        CGContextFillRect(context.CGContext, (CGRect){CGPointZero, size});
+        [layer renderInContext:context.CGContext];
+    }];
+    if (save) {
+        YTLAddToPhotos(^{
+            [PHAssetChangeRequest creationRequestForAssetFromImage:image];
+        }, ^(NSString *error) { YTLVideoToast(error ?: @"Saved", responder); });
+    } else {
+        UIPasteboard.generalPasteboard.image = image;
+        YTLVideoToast(@"Copied", responder);
     }
 }
 
@@ -1784,7 +1817,7 @@ static void genImageFromLayer(CALayer *layer, UIColor *backgroundColor, void (^c
 - (void)setFrame:(CGRect)frame {
     %orig;
 
-    if (ytlBool(@"commentManager") && [[self valueForKey:@"_accessibilityIdentifier"] isEqualToString:@"id.comment.content.label"]) {
+    if (ytlBool(@"commentManager") && [YTLMediaObjectProperty(self, @selector(accessibilityIdentifier)) isEqual:@"id.comment.content.label"]) {
         if ([self isKindOfClass:NSClassFromString(@"ASTextNode")]) {
             ASTextNode *textNode = (ASTextNode *)self;
 
@@ -1828,11 +1861,10 @@ static void genImageFromLayer(CALayer *layer, UIColor *backgroundColor, void (^c
 
 %hook YTImageZoomNode
 - (BOOL)gestureRecognizer:(id)arg1 shouldRecognizeSimultaneouslyWithGestureRecognizer:(id)arg2 {
-    BOOL isImageLoaded = [self valueForKey:@"_didLoadImage"];
-    if (ytlBool(@"postManager") && isImageLoaded) {
+    if (ytlBool(@"postManager")) {
         ASDisplayNode *displayNode = (ASDisplayNode *)self;
-        ASNetworkImageNode *imageNode = (ASNetworkImageNode *)self;
-        NSURL *URL = imageNode.URL;
+        id URL = YTLMediaObjectProperty(self, @selector(URL));
+        if (![URL isKindOfClass:NSURL.class]) return %orig;
 
         NSMutableArray *allObjects = displayNode.supernodes.allObjects;
         for (ELMContainerNode *containerNode in allObjects) {
@@ -1850,6 +1882,10 @@ static void genImageFromLayer(CALayer *layer, UIColor *backgroundColor, void (^c
 %hook _ASDisplayView
 - (void)setKeepalive_node:(id)arg1 {
     %orig;
+    static char imageGestureKey;
+    UIGestureRecognizer *previous = objc_getAssociatedObject(self, &imageGestureKey);
+    if (previous) [self removeGestureRecognizer:previous];
+    objc_setAssociatedObject(self, &imageGestureKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     NSArray *gesturesInfo = @[
         @{@"selector": @"postManager:", @"text": @"id.ui.backstage.original_post", @"key": @(ytlBool(@"postManager"))},
@@ -1864,6 +1900,7 @@ static void genImageFromLayer(CALayer *layer, UIColor *backgroundColor, void (^c
             UILongPressGestureRecognizer *longPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:selector];
             longPress.minimumPressDuration = 0.3;
             [self addGestureRecognizer:longPress];
+            objc_setAssociatedObject(self, &imageGestureKey, longPress, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             break;
         }
     }
@@ -1871,45 +1908,31 @@ static void genImageFromLayer(CALayer *layer, UIColor *backgroundColor, void (^c
 
 %new
 - (void)savePFP:(UILongPressGestureRecognizer *)sender {
-    if (sender.state == UIGestureRecognizerStateBegan) {
-
-        ASNetworkImageNode *imageNode = (ASNetworkImageNode *)self.keepalive_node;
-        NSString *URLString = imageNode.URL.absoluteString;
-        if (URLString) {
-            NSRange sizeRange = [URLString rangeOfString:@"=s"];
-            if (sizeRange.location != NSNotFound) {
-                NSRange dashRange = [URLString rangeOfString:@"-" options:0 range:NSMakeRange(sizeRange.location, URLString.length - sizeRange.location)];
-                if (dashRange.location != NSNotFound) {
-                    NSString *newURLString = [URLString stringByReplacingCharactersInRange:NSMakeRange(sizeRange.location + 2, dashRange.location - sizeRange.location - 2) withString:@"1024"];
-                    NSURL *PFPURL = [NSURL URLWithString:newURLString];
-
-                    UIImage *image = [UIImage imageWithData:[NSData dataWithContentsOfURL:PFPURL]];
-                    if (image) {
-                        YTDefaultSheetController *sheetController = [%c(YTDefaultSheetController) sheetControllerWithParentResponder:nil];
-    
-                        [sheetController addAction:[%c(YTActionSheetAction) actionWithTitle:LOC(@"SaveProfilePicture") iconImage:YTImageNamed(@"yt_outline_image_24pt") style:0 handler:^ {
-                            UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil);
-
-                            [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"Saved") firstResponder:self.keepalive_node.closestViewController] send];
-                        }]];
-
-                        [sheetController addAction:[%c(YTActionSheetAction) actionWithTitle:LOC(@"CopyProfilePicture") iconImage:YTImageNamed(@"yt_outline_library_image_24pt") style:0 handler:^ {
-                            [UIPasteboard generalPasteboard].image = image;
-                            [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"Copied") firstResponder:self.keepalive_node.closestViewController] send];
-                        }]];
-
-                        [sheetController presentFromViewController:self.keepalive_node.closestViewController animated:YES completion:nil];
-                    }
-                }
-            }
-        }
+    if (sender.state != UIGestureRecognizerStateBegan) return;
+    id value = YTLMediaObjectProperty(self.keepalive_node, @selector(URL));
+    if (![value isKindOfClass:NSURL.class]) return;
+    NSURL *url = value;
+    NSString *urlString = url.absoluteString;
+    NSRange size = [urlString rangeOfString:@"=s[0-9]+-" options:NSRegularExpressionSearch];
+    if (size.location != NSNotFound) {
+        url = [NSURL URLWithString:[urlString stringByReplacingCharactersInRange:size withString:@"=s1024-"]] ?: url;
     }
+
+    UIViewController *presenter = self.keepalive_node.closestViewController;
+    YTDefaultSheetController *sheet = [%c(YTDefaultSheetController) sheetControllerWithParentResponder:nil];
+    [sheet addAction:[%c(YTActionSheetAction) actionWithTitle:LOC(@"SaveProfilePicture") iconImage:YTImageNamed(@"yt_outline_image_24pt") style:0 handler:^{
+        downloadImageFromURL(presenter, url, YES);
+    }]];
+    [sheet addAction:[%c(YTActionSheetAction) actionWithTitle:LOC(@"CopyProfilePicture") iconImage:YTImageNamed(@"yt_outline_library_image_24pt") style:0 handler:^{
+        downloadImageFromURL(presenter, url, NO);
+    }]];
+    [sheet presentFromViewController:presenter animated:YES completion:nil];
 }
 
 %new
 - (void)postManager:(UILongPressGestureRecognizer *)sender {
     if (sender.state == UIGestureRecognizerStateBegan) {
-        ELMContainerNode *nodeForLayer = (ELMContainerNode *)self.keepalive_node.yogaChildren[0];
+        ASDisplayNode *nodeForLayer = self.keepalive_node.yogaChildren.firstObject ?: self.keepalive_node;
         ELMContainerNode *containerNode = (ELMContainerNode *)self.keepalive_node;
         NSString *text = containerNode.copiedComment;
         NSURL *URL = containerNode.copiedURL;
@@ -1936,22 +1959,11 @@ static void genImageFromLayer(CALayer *layer, UIColor *backgroundColor, void (^c
         }
 
         [sheetController addAction:[%c(YTActionSheetAction) actionWithTitle:LOC(@"SavePostAsImage") titleColor:[UIColor colorWithRed:0.75 green:0.50 blue:0.90 alpha:1.0] iconImage:YTImageNamed(@"yt_outline_image_24pt") iconColor:[UIColor colorWithRed:0.75 green:0.50 blue:0.90 alpha:1.0] disableAutomaticButtonColor:YES accessibilityIdentifier:nil handler:^ {
-            genImageFromLayer(layer, backgroundColor, ^(UIImage *image) {
-                [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
-                    PHAssetCreationRequest *request = [PHAssetCreationRequest creationRequestForAssetFromImage:image];
-                    request.creationDate = [NSDate date];
-                } completionHandler:^(BOOL success, NSError *error) {
-                    NSString *message = success ? LOC(@"Saved") : [NSString stringWithFormat:LOC(@"%@: %@"), LOC(@"Error"), error.localizedDescription];
-                    [[%c(YTToastResponderEvent) eventWithMessage:message firstResponder:containerNode.closestViewController] send];
-                }];
-            });
+            YTLPerformLayerImageAction(layer, backgroundColor, containerNode.closestViewController, YES);
         }]];
 
         [sheetController addAction:[%c(YTActionSheetAction) actionWithTitle:LOC(@"CopyPostAsImage") titleColor:[UIColor colorWithRed:0.75 green:0.50 blue:0.90 alpha:1.0] iconImage:YTImageNamed(@"yt_outline_library_image_24pt") iconColor:[UIColor colorWithRed:0.75 green:0.50 blue:0.90 alpha:1.0] disableAutomaticButtonColor:YES accessibilityIdentifier:nil handler:^ {
-            genImageFromLayer(layer, backgroundColor, ^(UIImage *image) {
-                [UIPasteboard generalPasteboard].image = image;
-                [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"Copied") firstResponder:containerNode.closestViewController] send];
-            });
+            YTLPerformLayerImageAction(layer, backgroundColor, containerNode.closestViewController, NO);
         }]];
 
         [sheetController presentFromViewController:containerNode.closestViewController animated:YES completion:nil];
@@ -1977,22 +1989,11 @@ static void genImageFromLayer(CALayer *layer, UIColor *backgroundColor, void (^c
         }]];
 
         [sheetController addAction:[%c(YTActionSheetAction) actionWithTitle:LOC(@"SaveCommentAsImage") iconImage:YTImageNamed(@"yt_outline_image_24pt") style:0 handler:^ {
-            genImageFromLayer(layer, backgroundColor, ^(UIImage *image) {
-                [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
-                    PHAssetCreationRequest *request = [PHAssetCreationRequest creationRequestForAssetFromImage:image];
-                    request.creationDate = [NSDate date];
-                } completionHandler:^(BOOL success, NSError *error) {
-                    NSString *message = success ? LOC(@"Saved") : [NSString stringWithFormat:LOC(@"%@: %@"), LOC(@"Error"), error.localizedDescription];
-                    [[%c(YTToastResponderEvent) eventWithMessage:message firstResponder:containerNode.closestViewController] send];
-                }];
-            });
+            YTLPerformLayerImageAction(layer, backgroundColor, containerNode.closestViewController, YES);
         }]];
 
         [sheetController addAction:[%c(YTActionSheetAction) actionWithTitle:LOC(@"CopyCommentAsImage") iconImage:YTImageNamed(@"yt_outline_library_image_24pt") style:0 handler:^ {
-            genImageFromLayer(layer, backgroundColor, ^(UIImage *image) {
-                [UIPasteboard generalPasteboard].image = image;
-                [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"Copied") firstResponder:containerNode.closestViewController] send];
-            });
+            YTLPerformLayerImageAction(layer, backgroundColor, containerNode.closestViewController, NO);
         }]];
 
         [sheetController presentFromViewController:containerNode.closestViewController animated:YES completion:nil];
@@ -2015,6 +2016,9 @@ static char pivotEditGestureKey;
 static char pendingPivotSelectionKey;
 static NSMapTable<UIView<YTLPivotBarEditing> *, UIWindow *> *pivotBarWindows;
 static const NSUInteger YTLFloatingPivotTabLimit = 6;
+static NSString *const YTLHomeExploreTabIdentifier = @"ATTRIBUTE_FILTER_TYPE_BROWSE_FEED_MORE";
+static NSMapTable<UIWindow *, YTHomeTabsViewController *> *homeTabsForExplore;
+static char pendingExploreKey;
 
 static void YTLRegisterPivotBar(UIView<YTLPivotBarEditing> *bar) {
     if (!bar.window) return;
@@ -2051,6 +2055,7 @@ NSUInteger YTLTabBarDisplayLimit(UIWindow *window) {
 
 static NSString *YTLFirstNavigationTab(NSArray<NSString *> *identifiers) {
     if ([identifiers containsObject:@"FEwhat_to_watch"]) return @"FEwhat_to_watch";
+    if ([identifiers containsObject:@"FElibrary"]) return @"FElibrary";
     for (NSString *identifier in identifiers) {
         if (![identifier isEqualToString:@"FEuploads"]) return identifier;
     }
@@ -2102,6 +2107,94 @@ static NSString *YTLPivotIdentifier(YTIPivotBarSupportedRenderers *item) {
     identifier = item.pivotBarIconOnlyItemRenderer.pivotIdentifier;
     return identifier.length ? identifier : nil;
 }
+
+static NSUInteger YTLHomeExploreIndex(YTHomeTabsViewController *home) {
+    if (![home respondsToSelector:@selector(indexOfTabWithIdentifier:)] ||
+        ![home respondsToSelector:@selector(tabsCount)] || ![home respondsToSelector:@selector(didTouchTitleAtIndex:)]) return NSNotFound;
+    NSUInteger index = [home indexOfTabWithIdentifier:YTLHomeExploreTabIdentifier];
+    return index < home.tabsCount ? index : NSNotFound;
+}
+
+static void YTLHomeExploreTabsReady(YTHomeTabsViewController *home) {
+    UIWindow *window = home.viewIfLoaded.window;
+    if (!window || YTLHomeExploreIndex(home) == NSNotFound) return;
+    if (!homeTabsForExplore) homeTabsForExplore = [NSMapTable weakToWeakObjectsMapTable];
+    [homeTabsForExplore setObject:home forKey:window];
+    if (!objc_getAssociatedObject(window, &pendingExploreKey)) return;
+
+    objc_setAssociatedObject(window, &pendingExploreKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSUInteger index = YTLHomeExploreIndex(home);
+        if (home.viewIfLoaded.window == window && index != NSNotFound) [home didTouchTitleAtIndex:index];
+    });
+}
+
+static BOOL YTLOpenExplore(YTPivotBarViewController *controller) {
+    UIWindow *window = controller.viewIfLoaded.window ?: controller.pivotBarView.window;
+    if (!window) return NO;
+    YTHomeTabsViewController *home = [homeTabsForExplore objectForKey:window];
+    NSUInteger index = YTLHomeExploreIndex(home);
+    if (index != NSNotFound && home.viewIfLoaded.window == window &&
+        [controller.selectedPivotIdentifier isEqualToString:@"FEwhat_to_watch"]) {
+        [home didTouchTitleAtIndex:index];
+        return YES;
+    }
+
+    // Older releases can navigate directly to FEexplore.
+    NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+    if (index == NSNotFound && (!version.length || [version compare:@"21.47" options:NSNumericSearch] == NSOrderedAscending)) return NO;
+
+    UIView *bar = controller.pivotBarView;
+    BOOL hasHome = [YTLVisibleTabIdentifiers(window) containsObject:@"FEwhat_to_watch"];
+    YTIPivotBarIconOnlyItemRenderer *homeShortcut = nil;
+    if (!hasHome && [controller respondsToSelector:@selector(didTapItemWithIconOnlyItemRenderer:badgeNavigationCommand:interactionLoggingClientData:)]) {
+        YTIPivotBarRenderer *original = objc_getAssociatedObject(bar, &originalPivotRendererKey);
+        for (YTIPivotBarSupportedRenderers *item in original.itemsArray) {
+            if (![YTLPivotIdentifier(item) isEqualToString:@"FEwhat_to_watch"]) continue;
+            YTICommand *homeCommand = item.pivotBarItemRenderer.navigationEndpoint;
+            if (!homeCommand.browseEndpoint.browseId.length && [item.pivotBarIconOnlyItemRenderer respondsToSelector:@selector(navigationEndpoint)]) {
+                homeCommand = item.pivotBarIconOnlyItemRenderer.navigationEndpoint;
+            }
+            if (homeCommand.browseEndpoint.browseId.length) {
+                Class rendererClass = %c(YTIPivotBarIconOnlyItemRenderer);
+                if ([rendererClass instancesRespondToSelector:@selector(setNavigationEndpoint:)] &&
+                    [rendererClass instancesRespondToSelector:@selector(setNavigationType:)]) {
+                    homeShortcut = [rendererClass new];
+                    homeShortcut.pivotIdentifier = @"FEexplore";
+                    homeShortcut.navigationEndpoint = [(id)homeCommand copy];
+                    homeShortcut.navigationEndpoint.browseEndpoint.canonicalBaseURL = @"/";
+                    homeShortcut.navigationType = 2;
+                }
+            }
+            break;
+        }
+    }
+    if (!hasHome && !homeShortcut) return NO;
+
+    id request = [NSObject new];
+    objc_setAssociatedObject(window, &pendingExploreKey, request, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (hasHome) [controller selectItemWithPivotIdentifier:@"FEwhat_to_watch"];
+    else [controller didTapItemWithIconOnlyItemRenderer:homeShortcut badgeNavigationCommand:nil interactionLoggingClientData:nil];
+    YTLHomeExploreTabsReady(home);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (objc_getAssociatedObject(window, &pendingExploreKey) != request) return;
+        objc_setAssociatedObject(window, &pendingExploreKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        YTLVideoToast(@"ExploreUnavailable", controller);
+    });
+    return YES;
+}
+
+%hook YTHomeTabsViewController
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    YTLHomeExploreTabsReady(self);
+}
+
+- (void)reloadTabTitlesWithTabsArray:(NSArray *)tabs {
+    %orig;
+    YTLHomeExploreTabsReady(self);
+}
+%end
 
 static YTIPivotBarIconOnlyItemRenderer *YTLConfigureFloatingTabShortcut(YTIPivotBarSupportedRenderers *item,
     YTIcon iconType, NSString *path) {
@@ -2327,6 +2420,19 @@ static YTIPivotBarRenderer *YTLConfiguredPivotRenderer(UIView<YTLPivotBarEditing
 %end
 
 %hook YTPivotBarViewController
+- (void)didTapItemWithRenderer:(YTIPivotBarItemRenderer *)renderer {
+    if ([renderer.pivotIdentifier isEqualToString:@"FEexplore"] &&
+        objc_getAssociatedObject(renderer, &pivotShortcutSymbolKey) && YTLOpenExplore(self)) return;
+    %orig;
+}
+
+- (void)didTapItemWithIconOnlyItemRenderer:(YTIPivotBarIconOnlyItemRenderer *)renderer
+    badgeNavigationCommand:(id)command interactionLoggingClientData:(id)data {
+    if ([renderer.pivotIdentifier isEqualToString:@"FEexplore"] &&
+        objc_getAssociatedObject(renderer, &pivotShortcutSymbolKey) && YTLOpenExplore(self)) return;
+    %orig;
+}
+
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     static BOOL didApplyStartupTab;
@@ -2336,7 +2442,9 @@ static YTIPivotBarRenderer *YTLConfiguredPivotRenderer(UIView<YTLPivotBarEditing
     if (!fallback) return;
     didApplyStartupTab = YES;
     NSString *selected = YTLStartupTab();
-    [self selectItemWithPivotIdentifier:[available containsObject:selected] ? selected : fallback];
+    if (![available containsObject:selected]) selected = fallback;
+    if ([selected isEqualToString:@"FEexplore"] && YTLOpenExplore(self)) return;
+    [self selectItemWithPivotIdentifier:selected];
 }
 
 - (void)selectItemWithPivotIdentifier:(NSString *)identifier {

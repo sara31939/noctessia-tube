@@ -33,6 +33,12 @@
 - (void)setPivotBarIconOnlyItemRenderer:(YTIPivotBarIconOnlyItemRenderer *)renderer;
 @end
 
+@interface YTHomeTabsViewController : UIViewController
+- (NSUInteger)indexOfTabWithIdentifier:(NSString *)identifier;
+- (NSUInteger)tabsCount;
+- (void)didTouchTitleAtIndex:(NSUInteger)index;
+@end
+
 @interface GOOHUDMessage (YTLDownloadToast)
 @property (nonatomic, copy) NSString *accessibilityLabel;
 @property (nonatomic, copy) NSString *category;

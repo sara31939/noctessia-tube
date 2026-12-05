@@ -288,6 +288,8 @@
 "Saved" = "写真に保存しました";
 "Done" = "完了";
 "Error" = "エラー";
+"ImageLoadFailed" = "画像を読み込めませんでした。";
+"ImageRenderFailed" = "この項目を画像にできませんでした。";
 
 "VideoSaveToPhotos" = "ダウンロードした動画を写真に保存";
 
@@ -354,6 +356,7 @@
 "EditTabBar" = "下部のタブバーを編集";
 "TabBarEditInstructions" = "スイッチでタブを表示・非表示にできます。右端のハンドルをドラッグするか、タブの名前をタップして並べ替えます。";
 "TabBarFloatingLimit" = "フローティングバーには、有効なタブを上から順に最大%lu個表示します。";
+"ExploreUnavailable" = "ホームの探索メニューを開けませんでした。";
 "TabBarKeepOneTab" = "移動先のタブを少なくとも1つ表示してください。";
 "TabBarMoveUp" = "上へ移動";
 "TabBarMoveDown" = "下へ移動";

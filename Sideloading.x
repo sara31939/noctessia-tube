@@ -27,9 +27,8 @@ static NSString *accessGroupID() {
     if (status != errSecSuccess) {
         return nil;
     }
-    NSString *accessGroup = [(__bridge NSDictionary *)result objectForKey:(__bridge NSString *)kSecAttrAccessGroup];
-
-    return accessGroup;
+    NSDictionary *attributes = CFBridgingRelease(result);
+    return attributes[(__bridge NSString *)kSecAttrAccessGroup];
 }
 
 // IAmYouTube (https://github.com/PoomSmart/IAmYouTube/)

@@ -116,6 +116,7 @@ static BOOL YTLSABRMediaURL(NSURL *url) {
 }
 
 static NSString *YTLSABRQuery(NSURL *url, NSString *key) {
+    if (![url isKindOfClass:NSURL.class]) return nil;
     for (NSURLQueryItem *item in [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO].queryItems) {
         if ([item.name isEqualToString:key]) return item.value;
     }
@@ -167,9 +168,10 @@ NSURLRequest *YTLSABRRequestForVideo(NSArray<NSString *> *playbackNonces, NSArra
         NSString *resource = YTLSABRQuery(url, @"id");
         if (!resource.length) continue;
         NSURLRequest *request = [cache objectForKey:[@"id:" stringByAppendingString:resource]];
+        if (!request || YTLSABRURLExpired(request.URL)) continue;
         NSString *nonce = YTLSABRQuery(request.URL, @"cpn");
         if (nonce.length && playbackNonces.count && ![playbackNonces containsObject:nonce]) continue;
-        if (request && !YTLSABRURLExpired(request.URL)) return request;
+        return request;
     }
     return nil;
 }

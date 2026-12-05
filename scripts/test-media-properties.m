@@ -153,6 +153,9 @@ static void testSABRPlaybackBinding(void) {
     NSCAssert(![matched valueForHTTPHeaderField:@"Authorization"], @"Do not copy unrelated authorization headers");
     NSCAssert(YTLSABRRequestForVideo(@[], @[request.URL]), @"Match a known streaming resource when there is no nonce");
     NSCAssert(!YTLSABRRequestForVideo(@[@"other-nonce"], @[request.URL]), @"Do not match a different playback session");
+    NSURL *uncaptured = [NSURL URLWithString:@"https://r1.googlevideo.com/videoplayback?id=uncaptured-resource"];
+    NSCAssert(!YTLSABRRequestForVideo(@[], @[uncaptured]), @"The streaming URL can arrive before its native request");
+    NSCAssert(YTLSABRRequestForVideo(@[], @[uncaptured, request.URL]), @"An uncaptured stream must not stop the lookup");
 
     request.URL = [NSURL URLWithString:@"https://r1.googlevideo.com.example.org/videoplayback?cpn=wrong-host"];
     YTLRememberSABRRequest(request, body);

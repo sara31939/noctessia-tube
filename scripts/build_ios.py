@@ -157,6 +157,9 @@ def assemble(base, output, payload):
             shutil.copyfileobj(reader, writer, 1024 * 1024)
         with app_file.open("r+b") as file:
             patch_app(file)
+        patched_dylib = Path(work) / dylib.name
+        shutil.copy2(dylib, patched_dylib)
+        patch_tweak(patched_dylib)
         built = Path(work) / "result.ipa"
         with zipfile.ZipFile(built, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as target:
             for entry in source.infolist():
@@ -174,7 +177,7 @@ def assemble(base, output, payload):
                     destination = app + file.relative_to(payload).as_posix()
                     if destination.casefold() in names:
                         raise ValueError("ベース IPA に拡張と同名のファイルがあります。")
-                    target.write(file, destination)
+                    target.write(patched_dylib if file == dylib else file, destination)
         with output.open("xb"):
             pass
         try:

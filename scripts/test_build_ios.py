@@ -64,6 +64,7 @@ class IOSBuilderTests(unittest.TestCase):
             patch_tweak(dylib)
             with dylib.open("rb") as file:
                 self.assertEqual(dylib_name(commands(file, 6)[2][0][2])[2], LOCAL_SUBSTRATE)
+            dylib.write_bytes(fixture(executable=False))
             app = "Payload/Fixture.app/"
             with zipfile.ZipFile(base, "w") as ipa:
                 ipa.writestr(app + "Fixture", fixture())
@@ -83,6 +84,9 @@ class IOSBuilderTests(unittest.TestCase):
                 self.assertNotIn(app + "PlugIns/Extension.appex/Info.plist", ipa.namelist())
                 self.assertEqual(ipa.read(app + "Resources/retained"), b"resource")
                 self.assertEqual(ipa.read(app + "Frameworks/CydiaSubstrate.framework/CydiaSubstrate"), b"runtime")
+                built_tweak = io.BytesIO(ipa.read(app + "Frameworks/YTLite.dylib"))
+                self.assertEqual(dylib_name(commands(built_tweak, 6)[2][0][2])[2], LOCAL_SUBSTRATE)
+                self.assertEqual(dylib.read_bytes(), fixture(executable=False))
                 self.assertIn(app + "YTLite.bundle/Info.plist", ipa.namelist())
             with self.assertRaisesRegex(ValueError, "同名"):
                 assemble(base, output, payload)

@@ -93,6 +93,8 @@ static inline NSUInteger ytlIndex(NSString *key, NSUInteger count, NSUInteger de
 - (void)setRenderer:(YTIPivotBarRenderer *)renderer;
 - (void)applyPresentationStyle;
 - (void)selectItemWithPivotIdentifier:(id)pivotIndentifier;
+- (void)didTapItemWithIconOnlyItemRenderer:(YTIPivotBarIconOnlyItemRenderer *)renderer
+    badgeNavigationCommand:(id)command interactionLoggingClientData:(id)data;
 @end
 
 @interface YTPivotBarItemView : UIView

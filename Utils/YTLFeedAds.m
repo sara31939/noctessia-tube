@@ -104,8 +104,15 @@ YTLFeedKind YTLFeedKindsForEntry(id entry) {
 BOOL YTLIsShortsURL(NSURL *url) {
     NSString *scheme = url.scheme.lowercaseString;
     NSString *host = url.host.lowercaseString;
-    NSString *first = url.pathComponents.count > 1 ? [url.pathComponents[1] lowercaseString] : nil;
-    if ([scheme isEqualToString:@"youtube"] || [scheme isEqualToString:@"vnd.youtube"]) {
+    BOOL appScheme = [scheme isEqualToString:@"youtube"] || [scheme isEqualToString:@"vnd.youtube"];
+    NSArray<NSString *> *components = url.pathComponents;
+    if (appScheme && !components.count) {
+        components = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO].path.pathComponents;
+    }
+    NSString *first = components.firstObject;
+    if ([first isEqualToString:@"/"] && components.count > 1) first = components[1];
+    first = first.lowercaseString;
+    if (appScheme) {
         if ([host isEqualToString:@"shorts"]) return YES;
         if (!host.length) return [first isEqualToString:@"shorts"];
     }

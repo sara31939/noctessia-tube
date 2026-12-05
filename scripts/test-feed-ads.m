@@ -61,6 +61,7 @@ int main(void) {
         NSCAssert(YTLFeedKindsForTemplate(@"chips_shelf.eml video_lockup") == 0, @"Preserve shelves containing ordinary videos");
         NSCAssert(YTLIsShortsURL([NSURL URLWithString:@"https://m.youtube.com/shorts/abcdefghijk"]), @"Block Shorts deep links");
         NSCAssert(YTLIsShortsURL([NSURL URLWithString:@"vnd.youtube://shorts/abcdefghijk"]), @"Block app-scheme Shorts links");
+        NSCAssert(YTLIsShortsURL([NSURL URLWithString:@"youtube:shorts/abcdefghijk"]), @"Block hostless app-scheme Shorts links");
         NSCAssert(!YTLIsShortsURL([NSURL URLWithString:@"https://www.youtube.com/watch?v=abcdefghijk"]), @"Leave watch links alone");
         NSCAssert(!YTLIsShortsURL([NSURL URLWithString:@"https://notyoutube.com/shorts/abcdefghijk"]), @"Check the actual host");
     }

@@ -288,6 +288,8 @@
 "Saved" = "Saved to Photos";
 "Done" = "Done";
 "Error" = "Error";
+"ImageLoadFailed" = "Could not load the image.";
+"ImageRenderFailed" = "Could not create an image from this item.";
 
 "VideoSaveToPhotos" = "Save downloaded videos to Photos";
 
@@ -354,6 +356,7 @@
 "EditTabBar" = "Edit tab bar";
 "TabBarEditInstructions" = "Use the switches to show or hide tabs. Drag a handle or tap a tab to move it.";
 "TabBarFloatingLimit" = "The floating tab bar shows up to %lu enabled tabs, starting from the top of this list.";
+"ExploreUnavailable" = "Explore is currently unavailable in the Home feed.";
 "TabBarKeepOneTab" = "Keep at least one navigation tab visible.";
 "TabBarMoveUp" = "Move up";
 "TabBarMoveDown" = "Move down";

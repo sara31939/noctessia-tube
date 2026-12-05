@@ -69,7 +69,7 @@ static inline NSString* extractIdWithFormat(GPBUnknownFieldSet *fields, NSIntege
     if ([idField.lengthDelimitedList count] != 1)
         return nil;
     NSString *id = [[NSString alloc] initWithData:[idField.lengthDelimitedList firstObject] encoding:NSUTF8StringEncoding];
-    return [NSString stringWithFormat:format, id];
+    return id.length ? [NSString stringWithFormat:format, id] : nil;
 }
 
 %hook ELMPBShowActionSheetCommand
@@ -120,7 +120,12 @@ static inline NSString* extractIdWithFormat(GPBUnknownFieldSet *fields, NSIntege
     if (!shareUrl)
         return %orig;
 
+    UIViewController *presenter = [%c(YTUIUtils) topViewControllerForPresenting];
+    if (!presenter.viewIfLoaded.window) return %orig;
     UIActivityViewController *activityViewController = [[UIActivityViewController alloc]initWithActivityItems:@[shareUrl] applicationActivities:nil];
-    [[%c(YTUIUtils) topViewControllerForPresenting] presentViewController:activityViewController animated:YES completion:^{}];
+    UIPopoverPresentationController *popover = activityViewController.popoverPresentationController;
+    popover.sourceView = presenter.view;
+    popover.sourceRect = CGRectMake(CGRectGetMidX(presenter.view.bounds), CGRectGetMidY(presenter.view.bounds), 1, 1);
+    [presenter presentViewController:activityViewController animated:YES completion:nil];
 }
 %end
