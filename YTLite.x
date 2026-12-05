@@ -2009,9 +2009,12 @@ static void genImageFromLayer(CALayer *layer, UIColor *backgroundColor, void (^c
 static char visiblePivotIdentifiersKey;
 static char originalPivotRendererKey;
 static char appliedPivotRendererKey;
+static char floatingPivotShortcutsKey;
+static char pivotShortcutSymbolKey;
 static char pivotEditGestureKey;
 static char pendingPivotSelectionKey;
 static NSMapTable<UIView<YTLPivotBarEditing> *, UIWindow *> *pivotBarWindows;
+static const NSUInteger YTLFloatingPivotTabLimit = 6;
 
 static void YTLRegisterPivotBar(UIView<YTLPivotBarEditing> *bar) {
     if (!bar.window) return;
@@ -2025,17 +2028,25 @@ static BOOL YTLPivotBarBelongsToWindow(UIView<YTLPivotBarEditing> *bar, UIWindow
     return registeredWindow == window || (window.windowScene && registeredWindow.windowScene == window.windowScene);
 }
 
-NSArray<NSString *> *YTLVisibleTabIdentifiers(UIWindow *window) {
-    if (!window) return @[];
-    NSArray<NSString *> *attachedIdentifiers = @[];
+static UIView<YTLPivotBarEditing> *YTLPivotBarForWindow(UIWindow *window) {
+    if (!window) return nil;
+    UIView<YTLPivotBarEditing> *attachedBar = nil;
     for (UIView<YTLPivotBarEditing> *bar in pivotBarWindows.keyEnumerator) {
         if (!YTLPivotBarBelongsToWindow(bar, window)) continue;
         NSArray *identifiers = objc_getAssociatedObject(bar, &visiblePivotIdentifiersKey);
         if (!identifiers.count) continue;
-        if (bar.window && !bar.hidden && bar.alpha > 0) return identifiers;
-        attachedIdentifiers = identifiers;
+        if (bar.window && !bar.hidden && bar.alpha > 0) return bar;
+        attachedBar = bar;
     }
-    return attachedIdentifiers;
+    return attachedBar;
+}
+
+NSArray<NSString *> *YTLVisibleTabIdentifiers(UIWindow *window) {
+    return objc_getAssociatedObject(YTLPivotBarForWindow(window), &visiblePivotIdentifiersKey) ?: @[];
+}
+
+NSUInteger YTLTabBarDisplayLimit(UIWindow *window) {
+    return [YTLPivotBarForWindow(window) isKindOfClass:%c(YTFloatingPivotBarView)] ? YTLFloatingPivotTabLimit : 0;
 }
 
 static NSString *YTLFirstNavigationTab(NSArray<NSString *> *identifiers) {
@@ -2092,6 +2103,25 @@ static NSString *YTLPivotIdentifier(YTIPivotBarSupportedRenderers *item) {
     return identifier.length ? identifier : nil;
 }
 
+static YTIPivotBarIconOnlyItemRenderer *YTLConfigureFloatingTabShortcut(YTIPivotBarSupportedRenderers *item,
+    YTIcon iconType, NSString *path) {
+    Class rendererClass = %c(YTIPivotBarIconOnlyItemRenderer);
+    if (![item respondsToSelector:@selector(setPivotBarIconOnlyItemRenderer:)] ||
+        ![rendererClass instancesRespondToSelector:@selector(setNavigationEndpoint:)] ||
+        ![rendererClass instancesRespondToSelector:@selector(setNavigationType:)]) return nil;
+
+    YTIPivotBarItemRenderer *regular = item.pivotBarItemRenderer;
+    YTIPivotBarIconOnlyItemRenderer *renderer = [rendererClass new];
+    renderer.pivotIdentifier = regular.pivotIdentifier;
+    renderer.navigationEndpoint = regular.navigationEndpoint;
+    if (path) renderer.navigationEndpoint.browseEndpoint.canonicalBaseURL = path;
+    renderer.navigationType = 2; // PivotBarNavigationTypeUnselectableTab dispatches the command directly.
+    renderer.icon = regular.icon;
+    renderer.icon.iconType = iconType;
+    [item setPivotBarIconOnlyItemRenderer:renderer];
+    return renderer;
+}
+
 static void YTLInstallPivotBarEditor(UIView<YTLPivotBarEditing> *bar) {
     YTLRegisterPivotBar(bar);
     UILongPressGestureRecognizer *press = objc_getAssociatedObject(bar, &pivotEditGestureKey);
@@ -2102,11 +2132,18 @@ static void YTLInstallPivotBarEditor(UIView<YTLPivotBarEditing> *bar) {
     }
     if (press.view != bar) [bar addGestureRecognizer:press];
 
+    if (!bar.window) return;
+    YTPivotBarViewController *controller = YTLControllerForPivotBar(bar);
+    NSArray *available = objc_getAssociatedObject(bar, &visiblePivotIdentifiersKey);
+    YTIPivotBarRenderer *applied = objc_getAssociatedObject(bar, &appliedPivotRendererKey);
+    if (objc_getAssociatedObject(applied, &floatingPivotShortcutsKey) && [controller respondsToSelector:@selector(renderer)] &&
+        [controller respondsToSelector:@selector(setRenderer:)] && controller.renderer != applied) {
+        [controller setRenderer:applied];
+    }
+
     NSString *pendingSelection = objc_getAssociatedObject(bar, &pendingPivotSelectionKey);
-    if (bar.window && pendingSelection) {
+    if (pendingSelection) {
         objc_setAssociatedObject(bar, &pendingPivotSelectionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        YTPivotBarViewController *controller = YTLControllerForPivotBar(bar);
-        NSArray *available = objc_getAssociatedObject(bar, &visiblePivotIdentifiersKey);
         NSString *selected = controller.selectedPivotIdentifier;
         if ((!selected || ![available containsObject:selected]) && [available containsObject:pendingSelection]) {
             [controller selectItemWithPivotIdentifier:pendingSelection];
@@ -2129,6 +2166,7 @@ static YTIPivotBarRenderer *YTLConfiguredPivotRenderer(UIView<YTLPivotBarEditing
     // Keep the native renderer available so editing can restore a hidden destination.
     objc_setAssociatedObject(bar, &originalPivotRendererKey, renderer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     YTIPivotBarRenderer *filtered = [(id)renderer copy];
+    BOOL floating = [bar isKindOfClass:%c(YTFloatingPivotBarView)];
     NSMutableArray<YTIPivotBarSupportedRenderers *> *items = filtered.itemsArray;
     NSIndexSet *removed = [items indexesOfObjectsPassingTest:^BOOL(YTIPivotBarSupportedRenderers *item, NSUInteger index, BOOL *stop) {
         NSString *identifier = YTLPivotIdentifier(item);
@@ -2146,13 +2184,34 @@ static YTIPivotBarRenderer *YTLConfiguredPivotRenderer(UIView<YTLPivotBarEditing
     Class factory = %c(YTIPivotBarRenderer);
     if ([factory respondsToSelector:@selector(pivotSupportedRenderersWithBrowseId:title:iconType:)]) {
         NSDictionary *titles = YTLTabTitleKeys();
-        NSArray *additions = @[@[@"FEexplore", @292], @[@"FEhistory", @117], @[@"FEpost_home", @420], @[@"VLWL", @131]];
-        for (NSArray *spec in additions) {
-            NSString *identifier = spec[0];
+        static const struct {
+            __unsafe_unretained NSString *identifier;
+            __unsafe_unretained NSString *path;
+            __unsafe_unretained NSString *symbol;
+            YTIcon icon;
+            YTIcon floatingIcon;
+        } shortcuts[] = {
+            {@"FEexplore", @"/feed/explore", @"safari", 292, 292}, // TabExplore
+            {@"FEsubscriptions", @"/feed/subscriptions", @"play.rectangle.on.rectangle", 66, 1155}, // TabSubscriptions
+            {@"FEhistory", @"/feed/history", @"clock.arrow.circlepath", 2, 1183}, // WatchHistory
+            {@"FEpost_home", nil, @"text.bubble", 243, 243}, // Comment
+            {@"VLWL", @"/playlist?list=WL", @"clock", 3, 1191}, // WatchLater
+        };
+        for (NSUInteger i = 0; i < sizeof(shortcuts) / sizeof(shortcuts[0]); i++) {
+            NSString *identifier = shortcuts[i].identifier;
             if (!YTLTabVisibility(identifier).boolValue || [visible containsObject:identifier]) continue;
             YTIPivotBarSupportedRenderers *item = [factory pivotSupportedRenderersWithBrowseId:identifier
-                title:LOC(titles[identifier]) iconType:[spec[1] intValue]];
+                title:LOC(titles[identifier]) iconType:shortcuts[i].icon];
             if (!item) continue;
+            id shortcutRenderer = item.pivotBarItemRenderer;
+            if (floating) {
+                YTIPivotBarIconOnlyItemRenderer *iconOnly = YTLConfigureFloatingTabShortcut(item, shortcuts[i].floatingIcon, shortcuts[i].path);
+                if (iconOnly) {
+                    shortcutRenderer = iconOnly;
+                    objc_setAssociatedObject(filtered, &floatingPivotShortcutsKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+            }
+            objc_setAssociatedObject(shortcutRenderer, &pivotShortcutSymbolKey, shortcuts[i].symbol, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             NSUInteger position = [identifier isEqualToString:@"FEexplore"] ? MIN((NSUInteger)1, items.count) : items.count;
             [items insertObject:item atIndex:position];
             [visible addObject:identifier];
@@ -2181,6 +2240,11 @@ static YTIPivotBarRenderer *YTLConfiguredPivotRenderer(UIView<YTLPivotBarEditing
             if (!identifier || ![order containsObject:identifier]) [arranged addObject:item];
         }
         [items setArray:arranged];
+    }
+
+    // The native floating view builds buttons for at most its first six renderers.
+    if (floating && items.count > YTLFloatingPivotTabLimit) {
+        [items removeObjectsInRange:NSMakeRange(YTLFloatingPivotTabLimit, items.count - YTLFloatingPivotTabLimit)];
     }
 
     [visible removeAllObjects];
@@ -2235,6 +2299,22 @@ static YTIPivotBarRenderer *YTLConfiguredPivotRenderer(UIView<YTLPivotBarEditing
 
 // Hide Tab Labels
 %hook YTPivotBarItemView
+- (void)setupIconsAndTitles {
+    %orig;
+
+    NSString *symbol = objc_getAssociatedObject(self.renderer, &pivotShortcutSymbolKey);
+    if (!symbol && [self respondsToSelector:@selector(iconOnlyItemRenderer)]) {
+        symbol = objc_getAssociatedObject(self.iconOnlyItemRenderer, &pivotShortcutSymbolKey);
+    }
+    if (!symbol) return;
+
+    UIImageSymbolConfiguration *configuration = [UIImageSymbolConfiguration configurationWithPointSize:24 weight:UIImageSymbolWeightRegular];
+    UIImage *image = [UIImage systemImageNamed:symbol withConfiguration:configuration];
+    if (!image) return;
+    [self.navigationButton setImage:image forState:UIControlStateNormal];
+    [self.navigationButton setImage:image forState:UIControlStateSelected];
+}
+
 - (void)setRenderer:(YTIPivotBarRenderer *)renderer {
     %orig;
 

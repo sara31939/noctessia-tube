@@ -17,6 +17,7 @@
 void YTLPresentTabBarEditor(UIView *source);
 void YTLRefreshPivotBar(UIWindow *window);
 NSArray<NSString *> *YTLVisibleTabIdentifiers(UIWindow *window);
+NSUInteger YTLTabBarDisplayLimit(UIWindow *window);
 
 static inline NSUInteger ytlIndex(NSString *key, NSUInteger count, NSUInteger defaultIndex) {
     NSInteger index = ytlInt(key);
@@ -88,6 +89,7 @@ static inline NSUInteger ytlIndex(NSString *key, NSUInteger count, NSUInteger de
 @property (nonatomic, weak, readwrite) YTAppViewController *parentViewController;
 @property (nonatomic, copy, readwrite) NSString *selectedPivotIdentifier;
 - (YTPivotBarView *)pivotBarView;
+- (YTIPivotBarRenderer *)renderer;
 - (void)setRenderer:(YTIPivotBarRenderer *)renderer;
 - (void)applyPresentationStyle;
 - (void)selectItemWithPivotIdentifier:(id)pivotIndentifier;
@@ -97,6 +99,7 @@ static inline NSUInteger ytlIndex(NSString *key, NSUInteger count, NSUInteger de
 @property (nonatomic, strong, readwrite) YTIPivotBarItemRenderer *renderer;
 @property (nonatomic, weak, readwrite) YTPivotBarViewController *delegate;
 @property (nonatomic, strong, readwrite) YTQTMButton *navigationButton;
+- (YTIPivotBarIconOnlyItemRenderer *)iconOnlyItemRenderer;
 @end
 
 @interface YTScrollableNavigationController : UINavigationController

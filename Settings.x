@@ -35,6 +35,7 @@ static NSString *GetCacheSize() {
 @interface YTLTabEditorCell : UITableViewCell
 @property (nonatomic, strong) UILabel *tabLabel;
 @property (nonatomic, strong) UISwitch *visibilitySwitch;
+@property (nonatomic, strong) UIView *reorderHandle;
 @end
 
 @implementation YTLTabEditorCell
@@ -50,13 +51,23 @@ static NSString *GetCacheSize() {
     _tabLabel.isAccessibilityElement = NO;
     _visibilitySwitch = [UISwitch new];
     [_visibilitySwitch setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
-    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[_tabLabel, _visibilitySwitch]];
+    _reorderHandle = [UIView new];
+    UIImageView *grip = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"line.3.horizontal"]];
+    grip.tintColor = UIColor.secondaryLabelColor;
+    grip.translatesAutoresizingMaskIntoConstraints = NO;
+    [_reorderHandle addSubview:grip];
+
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[_tabLabel, _visibilitySwitch, _reorderHandle]];
     row.alignment = UIStackViewAlignmentCenter;
     row.spacing = 12;
     row.translatesAutoresizingMaskIntoConstraints = NO;
     [self.contentView addSubview:row];
     UILayoutGuide *margins = self.contentView.layoutMarginsGuide;
     [NSLayoutConstraint activateConstraints:@[
+        [_reorderHandle.widthAnchor constraintEqualToConstant:44],
+        [_reorderHandle.heightAnchor constraintEqualToConstant:44],
+        [grip.centerXAnchor constraintEqualToAnchor:_reorderHandle.centerXAnchor],
+        [grip.centerYAnchor constraintEqualToAnchor:_reorderHandle.centerYAnchor],
         [row.leadingAnchor constraintEqualToAnchor:margins.leadingAnchor],
         [row.trailingAnchor constraintEqualToAnchor:margins.trailingAnchor],
         [row.topAnchor constraintEqualToAnchor:margins.topAnchor],
@@ -67,9 +78,11 @@ static NSString *GetCacheSize() {
 }
 @end
 
-@interface YTLTabOrderViewController : UITableViewController
+@interface YTLTabOrderViewController : UITableViewController <UIGestureRecognizerDelegate>
 @property (nonatomic, strong) NSMutableArray<NSString *> *tabs;
 @property (nonatomic, weak) UIWindow *tabWindow;
+@property (nonatomic, strong) NSIndexPath *draggedTab;
+@property (nonatomic) BOOL tabOrderChanged;
 - (void)closeEditor;
 @end
 
@@ -89,8 +102,12 @@ static NSString *GetCacheSize() {
     }
     self.tabs = [tabs.array mutableCopy];
     [self.tableView registerClass:YTLTabEditorCell.class forCellReuseIdentifier:@"Tab"];
-    [self setEditing:YES animated:NO];
-    self.tableView.allowsSelectionDuringEditing = YES;
+    self.tableView.delaysContentTouches = NO;
+    UIPanGestureRecognizer *reorder = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(dragTab:)];
+    reorder.delegate = self;
+    reorder.maximumNumberOfTouches = 1;
+    [self.tableView addGestureRecognizer:reorder];
+    [self.tableView.panGestureRecognizer requireGestureRecognizerToFail:reorder];
 }
 
 - (void)closeEditor {
@@ -102,7 +119,11 @@ static NSString *GetCacheSize() {
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return LOC(@"TabBarEditInstructions");
+    NSString *instructions = LOC(@"TabBarEditInstructions");
+    NSUInteger limit = YTLTabBarDisplayLimit(self.tabWindow);
+    if (!limit) return instructions;
+    NSString *limitText = [NSString stringWithFormat:LOC(@"TabBarFloatingLimit"), (unsigned long)limit];
+    return [NSString stringWithFormat:@"%@\n%@", instructions, limitText];
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -114,10 +135,14 @@ static NSString *GetCacheSize() {
     cell.visibilitySwitch.accessibilityLabel = cell.tabLabel.text;
     cell.visibilitySwitch.accessibilityIdentifier = identifier;
     BOOL normallyVisible = [@[@"FEwhat_to_watch", @"FEsubscriptions", @"FElibrary"] containsObject:identifier];
-    cell.visibilitySwitch.on = rendered.count ? [rendered containsObject:identifier] : saved ? saved.boolValue : normallyVisible;
+    NSUInteger limit = YTLTabBarDisplayLimit(self.tabWindow);
+    if (rendered.count) {
+        cell.visibilitySwitch.on = [rendered containsObject:identifier] || (limit && rendered.count >= limit && saved.boolValue);
+    } else {
+        cell.visibilitySwitch.on = saved ? saved.boolValue : normallyVisible;
+    }
     [cell.visibilitySwitch removeTarget:self action:@selector(setTabVisible:) forControlEvents:UIControlEventValueChanged];
     [cell.visibilitySwitch addTarget:self action:@selector(setTabVisible:) forControlEvents:UIControlEventValueChanged];
-    cell.showsReorderControl = YES;
     return cell;
 }
 
@@ -147,28 +172,61 @@ static NSString *GetCacheSize() {
     [self.tableView reloadData];
 }
 
-- (UITableViewCellEditingStyle)tableView:(UITableView *)tableView editingStyleForRowAtIndexPath:(NSIndexPath *)indexPath {
-    return UITableViewCellEditingStyleNone;
-}
-
-- (BOOL)tableView:(UITableView *)tableView shouldIndentWhileEditingRowAtIndexPath:(NSIndexPath *)indexPath {
-    return NO;
-}
-
-- (BOOL)tableView:(UITableView *)tableView canMoveRowAtIndexPath:(NSIndexPath *)indexPath {
-    return YES;
+- (void)saveTabOrder {
+    [[YTLUserDefaults standardUserDefaults] setObject:self.tabs.copy forKey:@"tabOrder"];
+    YTLRefreshPivotBar(self.tabWindow);
 }
 
 - (void)moveTabFromRow:(NSUInteger)source toRow:(NSUInteger)destination {
     NSString *identifier = self.tabs[source];
     [self.tabs removeObjectAtIndex:source];
     [self.tabs insertObject:identifier atIndex:destination];
-    [[YTLUserDefaults standardUserDefaults] setObject:self.tabs.copy forKey:@"tabOrder"];
-    YTLRefreshPivotBar(self.tabWindow);
 }
 
-- (void)tableView:(UITableView *)tableView moveRowAtIndexPath:(NSIndexPath *)source toIndexPath:(NSIndexPath *)destination {
-    [self moveTabFromRow:source.row toRow:destination.row];
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
+    NSIndexPath *row = [self.tableView indexPathForRowAtPoint:[touch locationInView:self.tableView]];
+    if (!row) return NO;
+    YTLTabEditorCell *cell = [self.tableView cellForRowAtIndexPath:row];
+    if (![touch.view isDescendantOfView:cell.reorderHandle]) return NO;
+    self.draggedTab = row;
+    self.tabOrderChanged = NO;
+    return YES;
+}
+
+- (void)dragTab:(UIPanGestureRecognizer *)gesture {
+    UITableView *table = self.tableView;
+    if (!self.draggedTab) return;
+    switch (gesture.state) {
+        case UIGestureRecognizerStateBegan:
+        case UIGestureRecognizerStateChanged:
+        case UIGestureRecognizerStateEnded: {
+            CGPoint point = [gesture locationInView:table];
+            CGRect rows = [table rectForSection:0];
+            CGPoint rowPoint = CGPointMake(CGRectGetMidX(rows), point.y);
+            NSIndexPath *destination = [table indexPathForRowAtPoint:rowPoint];
+            if (!destination && point.y < CGRectGetMinY([table rectForRowAtIndexPath:self.draggedTab])) {
+                destination = [NSIndexPath indexPathForRow:0 inSection:0];
+            } else if (!destination) {
+                destination = [NSIndexPath indexPathForRow:self.tabs.count - 1 inSection:0];
+            }
+            if (![destination isEqual:self.draggedTab]) {
+                [self moveTabFromRow:self.draggedTab.row toRow:destination.row];
+                [table moveRowAtIndexPath:self.draggedTab toIndexPath:destination];
+                self.draggedTab = destination;
+                self.tabOrderChanged = YES;
+                if (gesture.state != UIGestureRecognizerStateEnded) {
+                    [table scrollToRowAtIndexPath:destination atScrollPosition:UITableViewScrollPositionNone animated:NO];
+                }
+            }
+            if (gesture.state != UIGestureRecognizerStateEnded) return;
+            break;
+        }
+        default:
+            break;
+    }
+    if (self.tabOrderChanged) [self saveTabOrder];
+    self.draggedTab = nil;
+    self.tabOrderChanged = NO;
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -181,12 +239,14 @@ static NSString *GetCacheSize() {
     if (row > 0) {
         [menu addAction:[UIAlertAction actionWithTitle:LOC(@"TabBarMoveUp") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
             [editor moveTabFromRow:row toRow:row - 1];
+            [editor saveTabOrder];
             [editor.tableView reloadData];
         }]];
     }
     if (row + 1 < self.tabs.count) {
         [menu addAction:[UIAlertAction actionWithTitle:LOC(@"TabBarMoveDown") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
             [editor moveTabFromRow:row toRow:row + 1];
+            [editor saveTabOrder];
             [editor.tableView reloadData];
         }]];
     }

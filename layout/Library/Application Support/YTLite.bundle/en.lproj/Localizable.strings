@@ -353,6 +353,7 @@
 "sb_fillerDesc" = "Filler tangents and jokes.";
 "EditTabBar" = "Edit tab bar";
 "TabBarEditInstructions" = "Use the switches to show or hide tabs. Drag a handle or tap a tab to move it.";
+"TabBarFloatingLimit" = "The floating tab bar shows up to %lu enabled tabs, starting from the top of this list.";
 "TabBarKeepOneTab" = "Keep at least one navigation tab visible.";
 "TabBarMoveUp" = "Move up";
 "TabBarMoveDown" = "Move down";

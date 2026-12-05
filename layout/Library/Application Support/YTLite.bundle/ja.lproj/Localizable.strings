@@ -353,6 +353,7 @@
 "sb_fillerDesc" = "本題から外れたつなぎや冗談をスキップします。";
 "EditTabBar" = "下部のタブバーを編集";
 "TabBarEditInstructions" = "スイッチでタブを表示・非表示にできます。右端のハンドルをドラッグするか、タブの名前をタップして並べ替えます。";
+"TabBarFloatingLimit" = "フローティングバーには、有効なタブを上から順に最大%lu個表示します。";
 "TabBarKeepOneTab" = "移動先のタブを少なくとも1つ表示してください。";
 "TabBarMoveUp" = "上へ移動";
 "TabBarMoveDown" = "下へ移動";

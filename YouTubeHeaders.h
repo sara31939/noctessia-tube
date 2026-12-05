@@ -24,6 +24,15 @@
 #import "../YouTubeHeader/ASCollectionView.h"
 #import "../YouTubeHeader/ELMNodeController.h"
 
+@interface YTIPivotBarIconOnlyItemRenderer (YTLNavigation)
+@property (nonatomic, strong) YTICommand *navigationEndpoint;
+@property (nonatomic) int32_t navigationType;
+@end
+
+@interface YTIPivotBarSupportedRenderers (YTLIconOnlyItem)
+- (void)setPivotBarIconOnlyItemRenderer:(YTIPivotBarIconOnlyItemRenderer *)renderer;
+@end
+
 @interface GOOHUDMessage (YTLDownloadToast)
 @property (nonatomic, copy) NSString *accessibilityLabel;
 @property (nonatomic, copy) NSString *category;
